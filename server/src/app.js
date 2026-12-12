@@ -3,8 +3,11 @@ import path from 'node:path';
 import express from 'express';
 import cookieSession from 'cookie-session';
 import { createAuthRouter } from './routes/auth.js';
+import { createAttendanceRouter } from './routes/attendance.js';
+import { createClassesRouter } from './routes/classes.js';
+import { createRoomsRouter } from './routes/rooms.js';
 
-export function createApp({ db, config, rateLimitOptions } = {}) {
+export function createApp({ db, config, rateLimitOptions, nowFn } = {}) {
   const app = express();
 
   // Trust first proxy (e.g. ngrok) for req.ip and X-Forwarded-Proto HTTPS cookies
@@ -37,6 +40,9 @@ export function createApp({ db, config, rateLimitOptions } = {}) {
   });
 
   app.use('/api/auth', createAuthRouter(db, { rateLimitOptions }));
+  app.use('/api/attendance', createAttendanceRouter(db, { config, nowFn }));
+  app.use('/api/classes', createClassesRouter(db, { nowFn }));
+  app.use('/api/rooms', createRoomsRouter(db));
 
   app.use('/api', (_req, res) => {
     res.status(404).json({ error: 'Not found' });
