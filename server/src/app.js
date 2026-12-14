@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import express from 'express';
 import cookieSession from 'cookie-session';
 import { createAuthRouter } from './routes/auth.js';
@@ -48,10 +49,12 @@ export function createApp({ db, config, rateLimitOptions, nowFn } = {}) {
     res.status(404).json({ error: 'Not found' });
   });
 
-  const indexHtmlPath = path.join(config.webDistDir, 'index.html');
-  if (fs.existsSync(config.webDistDir)) {
-    app.use(express.static(config.webDistDir));
-  }
+  const distDir =
+    process.env.WEB_DIST ||
+    path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../web/dist');
+  console.log(`Serving web dist from ${distDir}`);
+  const indexHtmlPath = path.join(distDir, 'index.html');
+  app.use(express.static(distDir));
 
   app.get(/^(?!\/api(?:\/|$)).*/, (_req, res) => {
     if (fs.existsSync(indexHtmlPath)) {

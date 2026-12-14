@@ -28,6 +28,7 @@ describe('SANeX server scaffold & auth', () => {
   let baseUrl;
   let seededCreds;
   let webDistDir;
+  let prevWebDist;
 
   before(async () => {
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sanex-test-'));
@@ -35,6 +36,8 @@ describe('SANeX server scaffold & auth', () => {
     webDistDir = path.join(tmpDir, 'web-dist');
     fs.mkdirSync(webDistDir, { recursive: true });
     fs.writeFileSync(path.join(webDistDir, 'index.html'), '<html><body>SPA</body></html>');
+    prevWebDist = process.env.WEB_DIST;
+    process.env.WEB_DIST = webDistDir;
 
     db = openDb(dbPath);
     seededCreds = seedDatabase(db, { logger: null });
@@ -57,6 +60,8 @@ describe('SANeX server scaffold & auth', () => {
   });
 
   after(() => {
+    if (prevWebDist === undefined) delete process.env.WEB_DIST;
+    else process.env.WEB_DIST = prevWebDist;
     if (server) server.close();
     if (db) db.close();
     if (tmpDir) fs.rmSync(tmpDir, { recursive: true, force: true });
@@ -151,6 +156,38 @@ describe('SANeX server scaffold & auth', () => {
 
     const api404 = await fetch(`${baseUrl}/api/nonexistent`);
     assert.equal(api404.status, 404);
+  });
+
+  it('serves SPA fallback when WEB_DIST is populated after startup', async () => {
+    const lateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sanex-late-dist-'));
+    const prev = process.env.WEB_DIST;
+    process.env.WEB_DIST = lateDir;
+    const lateApp = createApp({
+      db,
+      config: {
+        nodeEnv: 'test',
+        isDev: true,
+        port: 0,
+        dbPath,
+        sessionSecret: 'test-session-secret',
+        flags: { geofence: false, passkeys: false, face: false },
+      },
+    });
+    const { server: lateServer, baseUrl: lateUrl } = await startTestServer(lateApp);
+    try {
+      const missingRes = await fetch(`${lateUrl}/any/route`);
+      assert.equal(missingRes.status, 404);
+
+      fs.writeFileSync(path.join(lateDir, 'index.html'), '<html><body>LATE_SPA</body></html>');
+      const readyRes = await fetch(`${lateUrl}/any/route`);
+      assert.equal(readyRes.status, 200);
+      assert.match(await readyRes.text(), /LATE_SPA/);
+    } finally {
+      lateServer.close();
+      if (prev === undefined) delete process.env.WEB_DIST;
+      else process.env.WEB_DIST = prev;
+      fs.rmSync(lateDir, { recursive: true, force: true });
+    }
   });
 
   it('handles login, session persistence, proxy HTTPS cookies, and logout', async () => {

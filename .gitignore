@@ -1,0 +1,61 @@
+# Dependencies
+node_modules/
+
+# Environment & secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Database (SQLite + WAL files)
+server/data/
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+
+# Build output
+web/dist/
+dist/
+build/
+.vite/
+*.tsbuildinfo
+
+# Logs
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+logs/
+
+# Test & coverage
+coverage/
+.nyc_output/
+
+# PWA / dev-server cache
+.cache/
+.parcel-cache/
+.eslintcache
+
+# Temp files from testing
+*.jar
+cookies.txt
+*.tmp
+tmp/
+
+# OS files
+.DS_Store
+Thumbs.db
+*~
+*.swp
+
+# Editors
+.vscode/
+.idea/
+*.geany
+
+# Local agent scratch (keep AGENTS.md and docs/)
+.gemini/
+.antigravity/
