@@ -142,6 +142,26 @@ export const api = {
   deleteClassSchedule: (classId, scheduleId) =>
     request(`/api/classes/${classId}/schedules/${scheduleId}`, { method: 'DELETE' }),
 
+  // Groups (teacher/admin)
+  listGroups: () => request('/api/groups'),
+  createGroup: (name) => request('/api/groups', { method: 'POST', body: { name } }),
+  updateGroup: (groupId, name) =>
+    request(`/api/groups/${groupId}`, { method: 'PATCH', body: { name } }),
+  getGroupDeletePreview: (groupId) => request(`/api/groups/${groupId}/delete-preview`),
+  deleteGroup: (groupId) => request(`/api/groups/${groupId}`, { method: 'DELETE' }),
+  listGroupMembers: (groupId) => request(`/api/groups/${groupId}/members`),
+  addGroupMember: (groupId, email) =>
+    request(`/api/groups/${groupId}/members`, { method: 'POST', body: { email } }),
+  removeGroupMember: (groupId, userId) =>
+    request(`/api/groups/${groupId}/members/${userId}`, { method: 'DELETE' }),
+  importGroupMembers: (groupId, csv) =>
+    request(`/api/groups/${groupId}/import`, { method: 'POST', body: { csv } }),
+  listClassGroups: (classId) => request(`/api/classes/${classId}/groups`),
+  linkClassGroup: (classId, groupId) =>
+    request(`/api/classes/${classId}/groups`, { method: 'POST', body: { groupId } }),
+  unlinkClassGroup: (classId, groupId) =>
+    request(`/api/classes/${classId}/groups/${groupId}`, { method: 'DELETE' }),
+
   // Users (admin)
   listUsers: (role) => {
     const qs = role ? `?role=${encodeURIComponent(role)}` : '';

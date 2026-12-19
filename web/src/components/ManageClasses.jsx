@@ -41,6 +41,11 @@ export function ManageClasses({ onBack }) {
   const [schedEnd, setSchedEnd] = useState('10:00');
   const [sessions, setSessions] = useState([]);
   const [selectedSessionReport, setSelectedSessionReport] = useState(null);
+  const [linkedGroups, setLinkedGroups] = useState([]);
+  const [availableGroups, setAvailableGroups] = useState([]);
+  const [linkGroupId, setLinkGroupId] = useState('');
+  const [unlinkTarget, setUnlinkTarget] = useState(null);
+  const [unlinking, setUnlinking] = useState(false);
   const [detailLoading, setDetailLoading] = useState(false);
   const [detailError, setDetailError] = useState('');
 
@@ -65,18 +70,28 @@ export function ManageClasses({ onBack }) {
     setDetailLoading(true);
     setDetailError('');
     try {
-      const [enr, rep, sum, sched, sess] = await Promise.all([
+      const [enr, rep, sum, sched, sess, cg, allGroups] = await Promise.all([
         api.listEnrollments(cls.id),
         api.getClassReport(cls.id, dateStr),
         api.getClassSummary(cls.id),
         api.listClassSchedules(cls.id),
         api.listClassSessions(cls.id),
+        api.listClassGroups(cls.id),
+        api.listGroups(),
       ]);
       setEnrollments(enr.students || []);
       setReport({ present: rep.present || [], absent: rep.absent || [] });
       setSummary({ totalSessions: sum.totalSessions || 0, students: sum.students || [] });
       setSchedules(sched.schedules || []);
       setSessions(sess.sessions || []);
+      const linked = cg.groups || [];
+      setLinkedGroups(linked);
+      const linkedIds = new Set(linked.map((g) => g.id));
+      const avail = (allGroups.groups || []).filter((g) => !linkedIds.has(g.id));
+      setAvailableGroups(avail);
+      setLinkGroupId((prev) =>
+        avail.some((g) => String(g.id) === prev) ? prev : avail[0] ? String(avail[0].id) : ''
+      );
     } catch (err) {
       setDetailError(err.message || 'Failed to load class details');
     } finally {
@@ -193,6 +208,33 @@ export function ManageClasses({ onBack }) {
     }
   }
 
+  async function handleLinkGroup(e) {
+    e.preventDefault();
+    if (!selectedClass || !linkGroupId) return;
+    setDetailError('');
+    try {
+      await api.linkClassGroup(selectedClass.id, Number(linkGroupId));
+      await loadClassDetail(selectedClass, sessionDate);
+    } catch (err) {
+      setDetailError(err.message || 'Failed to link group');
+    }
+  }
+
+  async function handleConfirmUnlinkGroup() {
+    if (!selectedClass || !unlinkTarget) return;
+    setUnlinking(true);
+    setDetailError('');
+    try {
+      await api.unlinkClassGroup(selectedClass.id, unlinkTarget.id);
+      setUnlinkTarget(null);
+      await loadClassDetail(selectedClass, sessionDate);
+    } catch (err) {
+      setDetailError(err.message || 'Failed to unlink group');
+    } finally {
+      setUnlinking(false);
+    }
+  }
+
   function handleSelectClass(cls) {
     setSelectedClass(cls);
     loadClassDetail(cls, sessionDate);
@@ -299,6 +341,37 @@ export function ManageClasses({ onBack }) {
 
   return (
     <div className="stack">
+      {unlinkTarget && (
+        <div className="modal-backdrop" role="dialog" aria-modal="true">
+          <div className="modal-card">
+            <h2>Unlink Group</h2>
+            <p>
+              Unlink <strong>{unlinkTarget.name}</strong> from this class?{' '}
+              <strong>{unlinkTarget.exclusive_count ?? 0}</strong> student(s) will lose access to
+              this class (past attendance is kept).
+            </p>
+            <div className="row-wrap">
+              <button
+                className="btn btn-danger btn-sm"
+                type="button"
+                disabled={unlinking}
+                onClick={handleConfirmUnlinkGroup}
+              >
+                {unlinking ? 'Unlinking...' : 'Unlink Group'}
+              </button>
+              <button
+                className="btn btn-ghost btn-sm"
+                type="button"
+                disabled={unlinking}
+                onClick={() => setUnlinkTarget(null)}
+              >
+                Cancel
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {deleteTarget && (
         <div className="modal-backdrop" role="dialog" aria-modal="true">
           <div className="modal-card">
@@ -613,6 +686,49 @@ export function ManageClasses({ onBack }) {
             </div>
           )}
 
+          <div className="stack">
+            <h3>Groups ({linkedGroups.length})</h3>
+            {availableGroups.length > 0 ? (
+              <form className="row" onSubmit={handleLinkGroup}>
+                <select
+                  style={{ flex: 1 }}
+                  value={linkGroupId}
+                  onChange={(e) => setLinkGroupId(e.target.value)}
+                >
+                  {availableGroups.map((g) => (
+                    <option key={g.id} value={g.id}>
+                      {g.name} ({g.member_count ?? 0} member(s))
+                    </option>
+                  ))}
+                </select>
+                <button className="btn btn-primary btn-sm" type="submit">
+                  Link Group
+                </button>
+              </form>
+            ) : (
+              <p className="muted">
+                {linkedGroups.length === 0
+                  ? 'No student groups available. Create one under Student Groups.'
+                  : 'All your groups are linked to this class.'}
+              </p>
+            )}
+            {linkedGroups.map((g) => (
+              <div className="list-item space-between" style={{ flexDirection: 'row' }} key={g.id}>
+                <div>
+                  <strong>{g.name}</strong>
+                  <div className="muted">{g.member_count ?? 0} member(s)</div>
+                </div>
+                <button
+                  className="btn btn-danger btn-sm"
+                  type="button"
+                  onClick={() => setUnlinkTarget(g)}
+                >
+                  Unlink
+                </button>
+              </div>
+            ))}
+          </div>
+
           <form className="stack" onSubmit={handleEnroll}>
             <div className="field">
               <label>Student Email (Enroll or Remove)</label>
@@ -641,20 +757,33 @@ export function ManageClasses({ onBack }) {
           <div className="stack">
             <h3>Enrolled Students ({enrollments.length})</h3>
             {enrollments.length === 0 && <p className="muted">No students enrolled.</p>}
-            {enrollments.map((s) => (
-              <div className="list-item space-between" style={{ flexDirection: 'row' }} key={s.id}>
-                <div>
-                  <div>{s.name}</div>
-                  <div className="muted">{s.email}</div>
+            {enrollments.map((s) => {
+              const sources = Array.isArray(s.sources) ? s.sources : s.source ? [s.source] : ['direct'];
+              const isDirect = sources.includes('direct');
+              return (
+                <div className="list-item space-between" style={{ flexDirection: 'row' }} key={s.id}>
+                  <div>
+                    <div className="row-wrap">
+                      <strong>{s.name}</strong>
+                      {sources.map((src) => (
+                        <span className="role-pill" key={src}>
+                          {src}
+                        </span>
+                      ))}
+                    </div>
+                    <div className="muted">{s.email}</div>
+                  </div>
+                  {isDirect && (
+                    <button
+                      className="btn btn-danger btn-sm"
+                      onClick={() => handleRemoveStudent(s.id)}
+                    >
+                      Remove
+                    </button>
+                  )}
                 </div>
-                <button
-                  className="btn btn-danger btn-sm"
-                  onClick={() => handleRemoveStudent(s.id)}
-                >
-                  Remove
-                </button>
-              </div>
-            ))}
+              );
+            })}
           </div>
 
           <div className="stack">

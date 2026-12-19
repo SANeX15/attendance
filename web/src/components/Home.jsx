@@ -55,9 +55,14 @@ export function Home({ user, notice, onNavigate, onLogout, loggingOut }) {
           )}
 
           {isTeacherOrAdmin && (
-            <button className="btn btn-primary" onClick={() => onNavigate('classes')}>
-              Manage Classes
-            </button>
+            <>
+              <button className="btn btn-primary" onClick={() => onNavigate('classes')}>
+                Manage Classes
+              </button>
+              <button className="btn" onClick={() => onNavigate('groups')}>
+                Student Groups
+              </button>
+            </>
           )}
 
           {isAdmin && (

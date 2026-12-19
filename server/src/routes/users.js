@@ -1,42 +1,13 @@
-import crypto from 'node:crypto';
 import { Router } from 'express';
 import { requireAuth, requireRole } from '../middleware/auth.js';
+import {
+  EMAIL_REGEX,
+  generateRandomPassword,
+  importUsersFromCsv,
+} from '../lib/importUsers.js';
 import { hashPassword } from '../utils/password.js';
 
 const VALID_ROLES = new Set(['admin', 'teacher', 'student']);
-const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-
-function generateRandomPassword() {
-  return crypto.randomBytes(9).toString('base64url');
-}
-
-function parseCsvLine(line) {
-  const cells = [];
-  let cur = '';
-  let inQuotes = false;
-  for (let i = 0; i < line.length; i++) {
-    const ch = line[i];
-    if (inQuotes) {
-      if (ch === '"' && line[i + 1] === '"') {
-        cur += '"';
-        i++;
-      } else if (ch === '"') {
-        inQuotes = false;
-      } else {
-        cur += ch;
-      }
-    } else if (ch === '"') {
-      inQuotes = true;
-    } else if (ch === ',') {
-      cells.push(cur.trim());
-      cur = '';
-    } else {
-      cur += ch;
-    }
-  }
-  cells.push(cur.trim());
-  return cells;
-}
 
 export function createUsersRouter(db) {
   const router = Router();
@@ -136,54 +107,11 @@ export function createUsersRouter(db) {
 
   router.post('/import', (req, res) => {
     const { csv } = req.body ?? {};
-    if (typeof csv !== 'string' || !csv.trim()) {
-      return res.status(400).json({ error: 'CSV text is required' });
+    const result = importUsersFromCsv(db, csv);
+    if (!result.ok) {
+      return res.status(400).json({ error: result.error });
     }
-
-    const lines = csv.split(/\r?\n/);
-    const created = [];
-    const skipped = [];
-
-    const tx = db.transaction(() => {
-      for (let idx = 0; idx < lines.length; idx++) {
-        const raw = lines[idx].trim();
-        if (!raw) continue;
-
-        const cells = parseCsvLine(raw);
-        if (cells.length < 2) {
-          skipped.push({ line: idx + 1, row: raw, reason: 'Expected name,email' });
-          continue;
-        }
-
-        const [rawName, rawEmail] = cells;
-        if (
-          idx === 0 &&
-          rawName.toLowerCase() === 'name' &&
-          rawEmail.toLowerCase() === 'email'
-        ) {
-          continue;
-        }
-
-        const name = rawName.trim();
-        const email = rawEmail.trim().toLowerCase();
-        if (!name || !EMAIL_REGEX.test(email)) {
-          skipped.push({ line: idx + 1, row: raw, reason: 'Invalid name or email' });
-          continue;
-        }
-
-        if (findUserByEmail.get(email)) {
-          skipped.push({ line: idx + 1, row: raw, reason: 'Duplicate email' });
-          continue;
-        }
-
-        const password = generateRandomPassword();
-        const info = insertUser.run(name, email, hashPassword(password), 'student');
-        created.push({ id: Number(info.lastInsertRowid), name, email, password });
-      }
-    });
-
-    tx();
-    return res.status(201).json({ created, skipped });
+    return res.status(201).json({ created: result.created, skipped: result.skipped });
   });
 
   router.post('/:id/reset-password', (req, res) => {

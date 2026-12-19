@@ -1,5 +1,10 @@
 import { Router } from 'express';
 import { requireAuth, requireRole } from '../middleware/auth.js';
+import {
+  getClassesForStudent,
+  getEnrolledStudents,
+  parseTimestampMs,
+} from '../lib/enrollment.js';
 import { getIstDateString } from '../utils/time.js';
 
 function escapeCsvCell(value) {
@@ -45,17 +50,6 @@ export function createClassesRouter(db, { nowFn = () => Date.now() } = {}) {
     ORDER BY c.id DESC
   `);
 
-  const listStudentClasses = db.prepare(`
-    SELECT c.id, c.name, c.teacher_id, c.room_id, r.label AS room_label,
-           u.name AS teacher_name, u.email AS teacher_email
-    FROM enrollments e
-    JOIN classes c ON c.id = e.class_id
-    JOIN rooms r ON r.room_id = c.room_id
-    JOIN users u ON u.id = c.teacher_id
-    WHERE e.user_id = ?
-    ORDER BY c.name ASC
-  `);
-
   const findRoomExists = db.prepare('SELECT room_id FROM rooms WHERE room_id = ?');
   const findUserById = db.prepare('SELECT id, email, name, role FROM users WHERE id = ?');
   const findUserByEmail = db.prepare('SELECT id, email, name, role FROM users WHERE email = ?');
@@ -70,6 +64,7 @@ export function createClassesRouter(db, { nowFn = () => Date.now() } = {}) {
   const deleteClassAttendance = db.prepare('DELETE FROM attendance WHERE class_id = ?');
   const deleteClassSessions = db.prepare('DELETE FROM sessions WHERE class_id = ?');
   const deleteClassSchedules = db.prepare('DELETE FROM class_schedules WHERE class_id = ?');
+  const deleteClassGroups = db.prepare('DELETE FROM class_groups WHERE class_id = ?');
   const deleteClassEnrollments = db.prepare('DELETE FROM enrollments WHERE class_id = ?');
   const findOpenSessionForClass = db.prepare(`
     SELECT s.id, s.starts_at, s.ends_at, s.status, s.late_after_min, s.source,
@@ -110,9 +105,6 @@ export function createClassesRouter(db, { nowFn = () => Date.now() } = {}) {
   const deleteClassSchedule = db.prepare(`
     DELETE FROM class_schedules WHERE id = ? AND class_id = ?
   `);
-  const countClassEnrollments = db.prepare(
-    'SELECT COUNT(*) AS cnt FROM enrollments WHERE class_id = ?'
-  );
   const countClassAttendance = db.prepare(
     'SELECT COUNT(*) AS cnt FROM attendance WHERE class_id = ?'
   );
@@ -121,18 +113,27 @@ export function createClassesRouter(db, { nowFn = () => Date.now() } = {}) {
     VALUES (?, ?, ?, ?)
   `);
 
-  const listEnrollments = db.prepare(`
-    SELECT u.id, u.email, u.name, u.device_id
-    FROM enrollments e
-    JOIN users u ON u.id = e.user_id
-    WHERE e.class_id = ?
-    ORDER BY u.name ASC, u.id ASC
-  `);
   const insertEnrollment = db.prepare(
-    'INSERT OR IGNORE INTO enrollments (class_id, user_id) VALUES (?, ?)'
+    'INSERT OR IGNORE INTO enrollments (class_id, user_id, created_at) VALUES (?, ?, ?)'
   );
   const deleteEnrollment = db.prepare(
     'DELETE FROM enrollments WHERE class_id = ? AND user_id = ?'
+  );
+
+  const findGroupById = db.prepare('SELECT id, name, owner_id FROM groups WHERE id = ?');
+  const listClassGroups = db.prepare(`
+    SELECT g.id, g.name, g.owner_id, cg.linked_at,
+           (SELECT COUNT(*) FROM group_members gm WHERE gm.group_id = g.id) AS member_count
+    FROM class_groups cg
+    JOIN groups g ON g.id = cg.group_id
+    WHERE cg.class_id = ?
+    ORDER BY g.name ASC, g.id ASC
+  `);
+  const insertClassGroup = db.prepare(
+    'INSERT OR IGNORE INTO class_groups (class_id, group_id, linked_at) VALUES (?, ?, ?)'
+  );
+  const deleteClassGroup = db.prepare(
+    'DELETE FROM class_groups WHERE class_id = ? AND group_id = ?'
   );
 
   const listClassAttendanceBySession = db.prepare(`
@@ -187,7 +188,7 @@ export function createClassesRouter(db, { nowFn = () => Date.now() } = {}) {
     if (role === 'teacher') {
       return res.json({ classes: attachActiveSession(listTeacherClasses.all(id)) });
     }
-    return res.json({ classes: attachActiveSession(listStudentClasses.all(id)) });
+    return res.json({ classes: attachActiveSession(getClassesForStudent(db, id)) });
   });
 
   router.post('/', requireAuth, requireRole('teacher', 'admin'), (req, res) => {
@@ -253,7 +254,7 @@ export function createClassesRouter(db, { nowFn = () => Date.now() } = {}) {
     const cls = loadAuthorizedClass(req, res);
     if (!cls) return;
 
-    const enrollments = countClassEnrollments.get(cls.id)?.cnt ?? 0;
+    const enrollments = getEnrolledStudents(db, cls.id).length;
     const attendanceRecords = countClassAttendance.get(cls.id)?.cnt ?? 0;
     return res.json({ enrollments, attendanceRecords });
   });
@@ -262,6 +263,7 @@ export function createClassesRouter(db, { nowFn = () => Date.now() } = {}) {
     const attInfo = deleteClassAttendance.run(cls.id);
     deleteClassSessions.run(cls.id);
     deleteClassSchedules.run(cls.id);
+    deleteClassGroups.run(cls.id);
     deleteClassEnrollments.run(cls.id);
     deleteClass.run(cls.id);
     insertAuditEvent.run(
@@ -290,7 +292,16 @@ export function createClassesRouter(db, { nowFn = () => Date.now() } = {}) {
     const cls = loadAuthorizedClass(req, res);
     if (!cls) return;
 
-    return res.json({ students: listEnrollments.all(cls.id) });
+    const students = getEnrolledStudents(db, cls.id).map((s) => ({
+      id: s.id,
+      name: s.name,
+      email: s.email,
+      device_bound: Boolean(s.device_id),
+      sources: s.sources,
+      source: s.sources.join(', '),
+      effective_joined_at: s.effective_joined_at,
+    }));
+    return res.json({ students });
   });
 
   router.post('/:id/enrollments', requireAuth, requireRole('teacher', 'admin'), (req, res) => {
@@ -312,7 +323,7 @@ export function createClassesRouter(db, { nowFn = () => Date.now() } = {}) {
       return res.status(400).json({ error: 'Valid student userId or email is required' });
     }
 
-    insertEnrollment.run(cls.id, student.id);
+    insertEnrollment.run(cls.id, student.id, new Date(nowFn()).toISOString());
     return res.status(201).json({ ok: true, classId: cls.id, userId: student.id });
   });
 
@@ -326,6 +337,92 @@ export function createClassesRouter(db, { nowFn = () => Date.now() } = {}) {
     }
 
     deleteEnrollment.run(cls.id, userId);
+    return res.json({ ok: true });
+  });
+
+  router.get('/:id/groups', requireAuth, requireRole('teacher', 'admin'), (req, res) => {
+    const cls = loadAuthorizedClass(req, res);
+    if (!cls) return;
+
+    const enrolled = getEnrolledStudents(db, cls.id);
+    const groups = listClassGroups.all(cls.id).map((g) => {
+      // Count students who are ONLY enrolled via this specific group
+      const exclusiveCount = enrolled.filter(
+        (s) => s.sources.length === 1 && s.sources[0] === g.name
+      ).length;
+      return {
+        ...g,
+        exclusive_count: exclusiveCount,
+      };
+    });
+    return res.json({ groups });
+  });
+
+  router.post('/:id/groups', requireAuth, requireRole('teacher', 'admin'), (req, res) => {
+    const cls = loadAuthorizedClass(req, res);
+    if (!cls) return;
+
+    const groupId = Number(req.body?.groupId);
+    if (!Number.isInteger(groupId) || groupId <= 0) {
+      return res.status(400).json({ error: 'Valid groupId is required' });
+    }
+
+    const group = findGroupById.get(groupId);
+    if (!group) {
+      return res.status(404).json({ error: 'Group not found' });
+    }
+    if (req.session.user.role === 'teacher' && group.owner_id !== req.session.user.id) {
+      return res.status(403).json({ error: 'Forbidden' });
+    }
+
+    const nowIso = new Date(nowFn()).toISOString();
+    const info = insertClassGroup.run(cls.id, group.id, nowIso);
+    if (info.changes > 0) {
+      insertAuditEvent.run(
+        req.session.user.id,
+        'group_linked',
+        cls.room_id,
+        JSON.stringify({
+          classId: cls.id,
+          groupId: group.id,
+          linkedBy: req.session.user.id,
+          timestamp: nowIso,
+        })
+      );
+    }
+
+    return res.status(201).json({ ok: true, classId: cls.id, groupId: group.id });
+  });
+
+  router.delete('/:id/groups/:groupId', requireAuth, requireRole('teacher', 'admin'), (req, res) => {
+    const cls = loadAuthorizedClass(req, res);
+    if (!cls) return;
+
+    const groupId = Number(req.params.groupId);
+    if (!Number.isInteger(groupId) || groupId <= 0) {
+      return res.status(400).json({ error: 'Invalid groupId' });
+    }
+
+    const group = findGroupById.get(groupId);
+    if (group && req.session.user.role === 'teacher' && group.owner_id !== req.session.user.id) {
+      return res.status(403).json({ error: 'Forbidden' });
+    }
+
+    const info = deleteClassGroup.run(cls.id, groupId);
+    if (info.changes > 0) {
+      insertAuditEvent.run(
+        req.session.user.id,
+        'group_unlinked',
+        cls.room_id,
+        JSON.stringify({
+          classId: cls.id,
+          groupId,
+          unlinkedBy: req.session.user.id,
+          timestamp: new Date(nowFn()).toISOString(),
+        })
+      );
+    }
+
     return res.json({ ok: true });
   });
 
@@ -455,25 +552,21 @@ export function createClassesRouter(db, { nowFn = () => Date.now() } = {}) {
     return res.json({ ok: true });
   });
 
-  const countClassSessions = db.prepare(`
-    SELECT COUNT(DISTINCT COALESCE(session_id, session)) AS cnt
-    FROM attendance
-    WHERE class_id = ?
+  const listClassSessionsForSummary = db.prepare(`
+    SELECT id, starts_at
+    FROM sessions
+    WHERE class_id = ? AND status != 'cancelled'
+    ORDER BY starts_at ASC, id ASC
   `);
 
-  const listStudentSummary = db.prepare(`
-    SELECT u.id, u.name, u.email,
-           COUNT(DISTINCT CASE WHEN a.status IN ('verified', 'late', 'excused') THEN COALESCE(a.session_id, a.session) END) AS attended
-    FROM enrollments e
-    JOIN users u ON u.id = e.user_id
-    LEFT JOIN attendance a ON a.class_id = e.class_id AND a.user_id = e.user_id
-    WHERE e.class_id = ?
-    GROUP BY u.id, u.name, u.email
-    ORDER BY u.name ASC, u.id ASC
+  const listAttendedSessionsForClass = db.prepare(`
+    SELECT DISTINCT user_id, session_id
+    FROM attendance
+    WHERE class_id = ? AND session_id IS NOT NULL AND status IN ('verified', 'late', 'excused')
   `);
 
   function buildClassReport(classId, session) {
-    const enrolled = listEnrollments.all(classId);
+    const enrolled = getEnrolledStudents(db, classId);
     const presentRows = listClassAttendanceBySession.all(classId, session);
     const presentIds = new Set(presentRows.map((r) => r.user_id));
     const present = presentRows.map((r) => ({
@@ -494,16 +587,34 @@ export function createClassesRouter(db, { nowFn = () => Date.now() } = {}) {
   }
 
   function buildClassSummary(classId) {
-    const totalSessions = countClassSessions.get(classId)?.cnt ?? 0;
-    const rows = listStudentSummary.all(classId);
-    const students = rows.map((r) => ({
-      id: r.id,
-      name: r.name,
-      email: r.email,
-      attended: r.attended,
-      totalSessions,
-      percentage: totalSessions === 0 ? 0 : Math.round((r.attended / totalSessions) * 1000) / 10,
-    }));
+    const enrolled = getEnrolledStudents(db, classId);
+    const allSessions = listClassSessionsForSummary.all(classId);
+    const attendedRows = listAttendedSessionsForClass.all(classId);
+    const attendedByUser = new Map();
+    for (const row of attendedRows) {
+      if (!attendedByUser.has(row.user_id)) attendedByUser.set(row.user_id, new Set());
+      attendedByUser.get(row.user_id).add(row.session_id);
+    }
+
+    const totalSessions = allSessions.length;
+    const students = enrolled.map((s) => {
+      const joinedMs = parseTimestampMs(s.effective_joined_at);
+      const eligible = Number.isFinite(joinedMs)
+        ? allSessions.filter((sess) => parseTimestampMs(sess.starts_at) >= joinedMs)
+        : allSessions;
+      const userSet = attendedByUser.get(s.id);
+      const attended = userSet ? eligible.filter((sess) => userSet.has(sess.id)).length : 0;
+      const denom = eligible.length;
+      return {
+        id: s.id,
+        name: s.name,
+        email: s.email,
+        sources: s.sources,
+        attended,
+        totalSessions: denom,
+        percentage: denom === 0 ? 0 : Math.round((attended / denom) * 1000) / 10,
+      };
+    });
     return { totalSessions, students };
   }
 

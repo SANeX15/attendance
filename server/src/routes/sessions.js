@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import { requireAuth, requireRole } from '../middleware/auth.js';
+import { getEnrolledStudents } from '../lib/enrollment.js';
 
 const VALID_OVERRIDE_STATUSES = new Set(['verified', 'late', 'excused']);
 
@@ -37,14 +38,6 @@ export function createSessionsRouter(db, { nowFn = () => Date.now() } = {}) {
 
   const extendSession = db.prepare(`
     UPDATE sessions SET ends_at = ? WHERE id = ?
-  `);
-
-  const listEnrollments = db.prepare(`
-    SELECT u.id, u.name, u.email
-    FROM enrollments e
-    JOIN users u ON u.id = e.user_id
-    WHERE e.class_id = ?
-    ORDER BY u.name ASC, u.id ASC
   `);
 
   const listSessionAttendance = db.prepare(`
@@ -92,7 +85,7 @@ export function createSessionsRouter(db, { nowFn = () => Date.now() } = {}) {
   }
 
   function buildSessionReport(sess) {
-    const enrolled = listEnrollments.all(sess.class_id);
+    const enrolled = getEnrolledStudents(db, sess.class_id);
     const rows = listSessionAttendance.all(sess.id);
     const byUserId = new Map(rows.map((r) => [r.user_id, r]));
 

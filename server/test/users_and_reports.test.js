@@ -266,16 +266,33 @@ describe('Admin Users, Change Password, and Teacher Reports', () => {
     const s1 = db.prepare("SELECT id FROM users WHERE email = 'student1@sanex.local'").get();
     const s2 = db.prepare("SELECT id FROM users WHERE email = 'student2@sanex.local'").get();
 
+    // Ensure enrollments predate the sessions being summarized
+    db.prepare('UPDATE enrollments SET created_at = ? WHERE class_id = ?').run(
+      '2026-12-01T00:00:00.000Z',
+      cls.id
+    );
+
+    const sess1 = db
+      .prepare(
+        "INSERT INTO sessions (class_id, room_id, starts_at, ends_at, status, late_after_min, source) VALUES (?, 'R101', '2026-12-10T04:00:00.000Z', '2026-12-10T05:00:00.000Z', 'closed', 10, 'manual')"
+      )
+      .run(cls.id);
+    const sess2 = db
+      .prepare(
+        "INSERT INTO sessions (class_id, room_id, starts_at, ends_at, status, late_after_min, source) VALUES (?, 'R101', '2026-12-11T04:00:00.000Z', '2026-12-11T05:00:00.000Z', 'closed', 10, 'manual')"
+      )
+      .run(cls.id);
+
     // Session 1: student1 present; Session 2: student1 & student2 present
     db.prepare(
-      'INSERT INTO attendance (user_id, class_id, room_id, session, status, qr_step) VALUES (?, ?, ?, ?, ?, ?)'
-    ).run(s1.id, cls.id, 'R101', '2026-12-10', 'verified', 1);
+      'INSERT INTO attendance (user_id, class_id, room_id, session_id, session, status, qr_step) VALUES (?, ?, ?, ?, ?, ?, ?)'
+    ).run(s1.id, cls.id, 'R101', sess1.lastInsertRowid, '2026-12-10', 'verified', 1);
     db.prepare(
-      'INSERT INTO attendance (user_id, class_id, room_id, session, status, qr_step) VALUES (?, ?, ?, ?, ?, ?)'
-    ).run(s1.id, cls.id, 'R101', '2026-12-11', 'verified', 2);
+      'INSERT INTO attendance (user_id, class_id, room_id, session_id, session, status, qr_step) VALUES (?, ?, ?, ?, ?, ?, ?)'
+    ).run(s1.id, cls.id, 'R101', sess2.lastInsertRowid, '2026-12-11', 'verified', 2);
     db.prepare(
-      'INSERT INTO attendance (user_id, class_id, room_id, session, status, qr_step) VALUES (?, ?, ?, ?, ?, ?)'
-    ).run(s2.id, cls.id, 'R101', '2026-12-11', 'verified', 2);
+      'INSERT INTO attendance (user_id, class_id, room_id, session_id, session, status, qr_step) VALUES (?, ?, ?, ?, ?, ?, ?)'
+    ).run(s2.id, cls.id, 'R101', sess2.lastInsertRowid, '2026-12-11', 'verified', 2);
 
     // Report for 2026-12-10: 1 present, 2 absent
     const repRes = await fetch(`${baseUrl}/api/classes/${cls.id}/report?session=2026-12-10`, {

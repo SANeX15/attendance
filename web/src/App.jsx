@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { api, DEVICE_MISMATCH_MSG, setOnDeviceMismatch } from './api.js';
 import { ChangePassword } from './components/ChangePassword.jsx';
+import { Groups } from './components/Groups.jsx';
 import { History } from './components/History.jsx';
 import { Home } from './components/Home.jsx';
 import { Login } from './components/Login.jsx';
@@ -89,6 +90,8 @@ export function App() {
         <History onBack={() => handleBackHome()} />
       ) : view === 'classes' && (user.role === 'teacher' || user.role === 'admin') ? (
         <ManageClasses onBack={() => handleBackHome()} />
+      ) : view === 'groups' && (user.role === 'teacher' || user.role === 'admin') ? (
+        <Groups onBack={() => handleBackHome()} />
       ) : view === 'rooms' && user.role === 'admin' ? (
         <Rooms onBack={() => handleBackHome()} />
       ) : view === 'users' && user.role === 'admin' ? (

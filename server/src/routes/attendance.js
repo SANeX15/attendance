@@ -3,6 +3,7 @@ import { Router } from 'express';
 import { parsePayload, verifyToken } from '../lib/token.js';
 import { requireAuth, requireRole } from '../middleware/auth.js';
 import { createDeviceGuard } from '../middleware/device.js';
+import { isEnrolled } from '../lib/enrollment.js';
 import { checkGeofence } from '../utils/geofence.js';
 import { getIstDateString } from '../utils/time.js';
 
@@ -25,10 +26,6 @@ export function createAttendanceRouter(db, { config, nowFn = () => Date.now() } 
     SELECT room_id, label, lat, lng, radius_m
     FROM rooms
     WHERE room_id = ?
-  `);
-
-  const checkEnrollment = db.prepare(`
-    SELECT 1 FROM enrollments WHERE class_id = ? AND user_id = ?
   `);
 
   const insertAuditEvent = db.prepare(`
@@ -118,8 +115,7 @@ export function createAttendanceRouter(db, { config, nowFn = () => Date.now() } 
       return res.status(404).json({ error: 'Class not found' });
     }
 
-    const enrolled = checkEnrollment.get(parsedClassId, req.session.user.id);
-    if (!enrolled) {
+    if (!isEnrolled(db, req.session.user.id, parsedClassId)) {
       return res.status(403).json({ error: 'Not enrolled in this class' });
     }
 

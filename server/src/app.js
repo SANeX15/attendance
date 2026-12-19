@@ -6,6 +6,7 @@ import cookieSession from 'cookie-session';
 import { createAuthRouter } from './routes/auth.js';
 import { createAttendanceRouter } from './routes/attendance.js';
 import { createClassesRouter } from './routes/classes.js';
+import { createGroupsRouter } from './routes/groups.js';
 import { createRoomsRouter } from './routes/rooms.js';
 import { createSessionsRouter } from './routes/sessions.js';
 import { createUsersRouter } from './routes/users.js';
@@ -45,6 +46,7 @@ export function createApp({ db, config, rateLimitOptions, nowFn } = {}) {
   app.use('/api/auth', createAuthRouter(db, { rateLimitOptions }));
   app.use('/api/attendance', createAttendanceRouter(db, { config, nowFn }));
   app.use('/api/classes', createClassesRouter(db, { nowFn }));
+  app.use('/api/groups', createGroupsRouter(db, { nowFn }));
   app.use('/api/rooms', createRoomsRouter(db));
   app.use('/api/sessions', createSessionsRouter(db, { nowFn }));
   app.use('/api/users', createUsersRouter(db));

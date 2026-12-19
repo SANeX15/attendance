@@ -31,7 +31,30 @@ CREATE TABLE IF NOT EXISTS classes (
 CREATE TABLE IF NOT EXISTS enrollments (
   class_id INTEGER NOT NULL REFERENCES classes(id) ON DELETE CASCADE,
   user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
   PRIMARY KEY (class_id, user_id)
+);
+
+CREATE TABLE IF NOT EXISTS groups (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL,
+  owner_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+  UNIQUE (owner_id, name)
+);
+
+CREATE TABLE IF NOT EXISTS group_members (
+  group_id INTEGER NOT NULL REFERENCES groups(id) ON DELETE CASCADE,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  added_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+  UNIQUE (group_id, user_id)
+);
+
+CREATE TABLE IF NOT EXISTS class_groups (
+  class_id INTEGER NOT NULL REFERENCES classes(id) ON DELETE CASCADE,
+  group_id INTEGER NOT NULL REFERENCES groups(id) ON DELETE CASCADE,
+  linked_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+  UNIQUE (class_id, group_id)
 );
 
 CREATE TABLE IF NOT EXISTS class_schedules (
@@ -173,6 +196,17 @@ function migrateAttendanceTable(db) {
   }
 }
 
+function migrateEnrollmentsTable(db) {
+  const cols = db.prepare('PRAGMA table_info(enrollments)').all();
+  if (cols.length === 0) return;
+  const hasCreatedAt = cols.some((c) => c.name === 'created_at');
+  if (!hasCreatedAt) {
+    db.exec('ALTER TABLE enrollments ADD COLUMN created_at TEXT;');
+    const nowIso = new Date().toISOString();
+    db.prepare('UPDATE enrollments SET created_at = ? WHERE created_at IS NULL').run(nowIso);
+  }
+}
+
 export function openDb(dbPath) {
   if (dbPath !== ':memory:') {
     fs.mkdirSync(path.dirname(dbPath), { recursive: true });
@@ -182,5 +216,6 @@ export function openDb(dbPath) {
   db.pragma('foreign_keys = ON');
   db.exec(BASE_SCHEMA_SQL);
   migrateAttendanceTable(db);
+  migrateEnrollmentsTable(db);
   return db;
 }
