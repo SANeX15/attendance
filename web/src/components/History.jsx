@@ -55,6 +55,17 @@ export function History({ onBack }) {
               <span>Date</span>
               <span>{rec.session}</span>
             </div>
+            {rec.session_id && (
+              <div className="kv">
+                <span>Session</span>
+                <span className="mono">
+                  #{rec.session_id}
+                  {rec.session_starts_at
+                    ? ` (${new Date(rec.session_starts_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })})`
+                    : ''}
+                </span>
+              </div>
+            )}
             <div className="kv">
               <span>Room</span>
               <span>

@@ -1,8 +1,20 @@
 import { useCallback, useEffect, useState } from 'react';
 import { api } from '../api.js';
 
+const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+
 function getTodayIst() {
   return new Date(Date.now() + 19800 * 1000).toISOString().slice(0, 10);
+}
+
+function formatSessionTime(iso) {
+  if (!iso) return '';
+  return new Date(iso).toLocaleString([], {
+    month: 'short',
+    day: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
 }
 
 export function ManageClasses({ onBack }) {
@@ -23,6 +35,12 @@ export function ManageClasses({ onBack }) {
   const [report, setReport] = useState({ present: [], absent: [] });
   const [reportTab, setReportTab] = useState('present'); // present | absent
   const [summary, setSummary] = useState({ totalSessions: 0, students: [] });
+  const [schedules, setSchedules] = useState([]);
+  const [schedWeekday, setSchedWeekday] = useState('1');
+  const [schedStart, setSchedStart] = useState('09:00');
+  const [schedEnd, setSchedEnd] = useState('10:00');
+  const [sessions, setSessions] = useState([]);
+  const [selectedSessionReport, setSelectedSessionReport] = useState(null);
   const [detailLoading, setDetailLoading] = useState(false);
   const [detailError, setDetailError] = useState('');
 
@@ -47,20 +65,133 @@ export function ManageClasses({ onBack }) {
     setDetailLoading(true);
     setDetailError('');
     try {
-      const [enr, rep, sum] = await Promise.all([
+      const [enr, rep, sum, sched, sess] = await Promise.all([
         api.listEnrollments(cls.id),
         api.getClassReport(cls.id, dateStr),
         api.getClassSummary(cls.id),
+        api.listClassSchedules(cls.id),
+        api.listClassSessions(cls.id),
       ]);
       setEnrollments(enr.students || []);
       setReport({ present: rep.present || [], absent: rep.absent || [] });
       setSummary({ totalSessions: sum.totalSessions || 0, students: sum.students || [] });
+      setSchedules(sched.schedules || []);
+      setSessions(sess.sessions || []);
     } catch (err) {
       setDetailError(err.message || 'Failed to load class details');
     } finally {
       setDetailLoading(false);
     }
   }, []);
+
+  // Poll live marked counts every 10s while any class has an open session
+  useEffect(() => {
+    const hasOpen = classes.some((c) => c.active_session);
+    if (!hasOpen) return;
+    const timer = setInterval(() => {
+      api
+        .listClasses()
+        .then((data) => setClasses(data.classes || []))
+        .catch(() => {});
+    }, 10_000);
+    return () => clearInterval(timer);
+  }, [classes]);
+
+  async function handleStartSession(cls) {
+    setError('');
+    try {
+      await api.startClassSession(cls.id, 60, 10);
+      await loadClasses();
+      if (selectedClass?.id === cls.id) {
+        await loadClassDetail(cls, sessionDate);
+      }
+    } catch (err) {
+      setError(err.message || 'Failed to start session');
+    }
+  }
+
+  async function handleStopSession(sessionId, cls = selectedClass) {
+    setError('');
+    try {
+      await api.stopSession(sessionId);
+      await loadClasses();
+      if (cls && selectedClass?.id === cls.id) {
+        await loadClassDetail(cls, sessionDate);
+      }
+    } catch (err) {
+      setError(err.message || 'Failed to stop session');
+    }
+  }
+
+  async function handleExtendSession(sessionId, minutes = 15) {
+    setDetailError('');
+    try {
+      await api.extendSession(sessionId, minutes);
+      await loadClasses();
+      if (selectedClass) await loadClassDetail(selectedClass, sessionDate);
+    } catch (err) {
+      setDetailError(err.message || 'Failed to extend session');
+    }
+  }
+
+  async function handleCancelSession(sessionId) {
+    setDetailError('');
+    try {
+      await api.cancelSession(sessionId);
+      await loadClasses();
+      if (selectedClass) await loadClassDetail(selectedClass, sessionDate);
+    } catch (err) {
+      setDetailError(err.message || 'Failed to cancel session');
+    }
+  }
+
+  async function handleAddSchedule(e) {
+    e.preventDefault();
+    if (!selectedClass) return;
+    setDetailError('');
+    try {
+      await api.createClassSchedule(selectedClass.id, {
+        weekday: Number(schedWeekday),
+        start_time: schedStart,
+        end_time: schedEnd,
+      });
+      await loadClassDetail(selectedClass, sessionDate);
+    } catch (err) {
+      setDetailError(err.message || 'Failed to add schedule');
+    }
+  }
+
+  async function handleDeleteSchedule(scheduleId) {
+    if (!selectedClass) return;
+    setDetailError('');
+    try {
+      await api.deleteClassSchedule(selectedClass.id, scheduleId);
+      await loadClassDetail(selectedClass, sessionDate);
+    } catch (err) {
+      setDetailError(err.message || 'Failed to delete schedule');
+    }
+  }
+
+  async function handleOpenSessionReport(sessionId) {
+    setDetailError('');
+    try {
+      const data = await api.getSessionReport(sessionId);
+      setSelectedSessionReport(data);
+    } catch (err) {
+      setDetailError(err.message || 'Failed to load session report');
+    }
+  }
+
+  async function handleCorrectStatus(sessionId, userId, status) {
+    setDetailError('');
+    try {
+      await api.correctSessionAttendance(sessionId, userId, status, 'Manual update');
+      await handleOpenSessionReport(sessionId);
+      if (selectedClass) await loadClassDetail(selectedClass, sessionDate);
+    } catch (err) {
+      setDetailError(err.message || 'Failed to update attendance');
+    }
+  }
 
   function handleSelectClass(cls) {
     setSelectedClass(cls);
@@ -248,8 +379,31 @@ export function ManageClasses({ onBack }) {
                   <div className="muted">
                     {cls.room_label} ({cls.room_id})
                   </div>
+                  {cls.active_session && (
+                    <div className="row-wrap" style={{ marginTop: 4 }}>
+                      <span className="badge badge-verified">Live</span>
+                      <span className="muted">
+                        {cls.active_session.marked_count ?? 0} marked
+                      </span>
+                    </div>
+                  )}
                 </div>
-                <div className="row">
+                <div className="row-wrap">
+                  {cls.active_session ? (
+                    <button
+                      className="btn btn-danger btn-sm"
+                      onClick={() => handleStopSession(cls.active_session.id, cls)}
+                    >
+                      Stop
+                    </button>
+                  ) : (
+                    <button
+                      className="btn btn-primary btn-sm"
+                      onClick={() => handleStartSession(cls)}
+                    >
+                      Start
+                    </button>
+                  )}
                   <button
                     className="btn btn-ghost btn-sm"
                     onClick={() => handleSelectClass(cls)}
@@ -285,6 +439,179 @@ export function ManageClasses({ onBack }) {
 
           {detailError && <div className="alert alert-error">{detailError}</div>}
           {detailLoading && <p className="muted">Loading class data...</p>}
+
+          <div className="stack">
+            <h3>Timetable (IST)</h3>
+            <form className="row-wrap" onSubmit={handleAddSchedule}>
+              <select
+                style={{ width: 'auto', minWidth: 80 }}
+                value={schedWeekday}
+                onChange={(e) => setSchedWeekday(e.target.value)}
+              >
+                {WEEKDAYS.map((label, idx) => (
+                  <option key={label} value={idx}>
+                    {label}
+                  </option>
+                ))}
+              </select>
+              <input
+                type="time"
+                style={{ width: 'auto' }}
+                value={schedStart}
+                onChange={(e) => setSchedStart(e.target.value)}
+                required
+              />
+              <input
+                type="time"
+                style={{ width: 'auto' }}
+                value={schedEnd}
+                onChange={(e) => setSchedEnd(e.target.value)}
+                required
+              />
+              <button className="btn btn-primary btn-sm" type="submit">
+                Add Slot
+              </button>
+            </form>
+            {schedules.length === 0 ? (
+              <p className="muted">No scheduled slots.</p>
+            ) : (
+              schedules.map((sc) => (
+                <div className="list-item space-between" style={{ flexDirection: 'row' }} key={sc.id}>
+                  <span className="mono">
+                    {WEEKDAYS[sc.weekday]} {sc.start_time}–{sc.end_time}
+                  </span>
+                  <button
+                    className="btn btn-danger btn-sm"
+                    type="button"
+                    onClick={() => handleDeleteSchedule(sc.id)}
+                  >
+                    Delete
+                  </button>
+                </div>
+              ))
+            )}
+          </div>
+
+          <div className="stack">
+            <h3>Sessions ({sessions.length})</h3>
+            {sessions.length === 0 ? (
+              <p className="muted">No sessions yet.</p>
+            ) : (
+              sessions.slice(0, 10).map((s) => (
+                <div className="list-item" key={s.id}>
+                  <div className="space-between">
+                    <span className="mono">#{s.id} ({s.source})</span>
+                    <span
+                      className={`badge ${s.status === 'open' ? 'badge-verified' : 'badge-other'}`}
+                    >
+                      {s.status}
+                    </span>
+                  </div>
+                  <div className="muted">
+                    {formatSessionTime(s.starts_at)} – {formatSessionTime(s.ends_at)} •{' '}
+                    {s.marked_count ?? 0} marked
+                  </div>
+                  <div className="row-wrap">
+                    <button
+                      className="btn btn-ghost btn-sm"
+                      type="button"
+                      onClick={() => handleOpenSessionReport(s.id)}
+                    >
+                      Report
+                    </button>
+                    {s.status === 'open' && (
+                      <>
+                        <button
+                          className="btn btn-ghost btn-sm"
+                          type="button"
+                          onClick={() => handleExtendSession(s.id, 15)}
+                        >
+                          +15 min
+                        </button>
+                        <button
+                          className="btn btn-danger btn-sm"
+                          type="button"
+                          onClick={() => handleStopSession(s.id)}
+                        >
+                          Stop
+                        </button>
+                        <button
+                          className="btn btn-danger btn-sm"
+                          type="button"
+                          onClick={() => handleCancelSession(s.id)}
+                        >
+                          Cancel
+                        </button>
+                      </>
+                    )}
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
+
+          {selectedSessionReport && (
+            <div className="list-item stack">
+              <div className="space-between">
+                <h3>Session #{selectedSessionReport.session.id} Report</h3>
+                <div className="row-wrap">
+                  <a
+                    className="btn btn-ghost btn-sm"
+                    href={api.getSessionReportExportUrl(selectedSessionReport.session.id)}
+                    download
+                  >
+                    CSV
+                  </a>
+                  <button
+                    className="btn btn-ghost btn-sm"
+                    type="button"
+                    onClick={() => setSelectedSessionReport(null)}
+                  >
+                    Close
+                  </button>
+                </div>
+              </div>
+              <div className="muted">
+                Present: {selectedSessionReport.present.length} • Late:{' '}
+                {selectedSessionReport.late.length} • Excused:{' '}
+                {selectedSessionReport.excused.length} • Absent:{' '}
+                {selectedSessionReport.absent.length}
+              </div>
+              {[
+                ...selectedSessionReport.present,
+                ...selectedSessionReport.late,
+                ...selectedSessionReport.excused,
+                ...selectedSessionReport.absent.map((a) => ({ ...a, status: 'absent' })),
+              ].map((row) => (
+                <div className="space-between" key={`${row.status}-${row.id}`}>
+                  <div>
+                    <div>{row.name}</div>
+                    <div className="muted">{row.email}</div>
+                  </div>
+                  <div className="row-wrap">
+                    <span
+                      className={`badge ${row.status === 'verified' ? 'badge-verified' : 'badge-other'}`}
+                    >
+                      {row.status}
+                    </span>
+                    <button
+                      className="btn btn-ghost btn-sm"
+                      type="button"
+                      onClick={() =>
+                        handleCorrectStatus(
+                          selectedSessionReport.session.id,
+                          row.id,
+                          row.status === 'verified' ? 'excused' : 'verified'
+                        )
+                      }
+                    >
+                      {row.status === 'verified' ? 'Excuse' : 'Mark Present'}
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
 
           <form className="stack" onSubmit={handleEnroll}>
             <div className="field">

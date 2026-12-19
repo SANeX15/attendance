@@ -73,7 +73,7 @@ describe('SANeX server scaffold & auth', () => {
       .all()
       .map((r) => r.name);
 
-    for (const expected of ['users', 'rooms', 'classes', 'enrollments', 'attendance', 'audit_events']) {
+    for (const expected of ['users', 'rooms', 'classes', 'enrollments', 'class_schedules', 'sessions', 'attendance', 'audit_events']) {
       assert.ok(tables.includes(expected), `Missing table ${expected}`);
     }
 
@@ -88,14 +88,27 @@ describe('SANeX server scaffold & auth', () => {
       student.id
     );
 
+    const sess = db
+      .prepare(
+        "INSERT INTO sessions (class_id, room_id, starts_at, ends_at, status, opened_by, opened_at, late_after_min, source) VALUES (?, ?, ?, ?, 'open', ?, ?, 10, 'manual')"
+      )
+      .run(
+        cls.lastInsertRowid,
+        'R101',
+        '2026-12-12T00:00:00.000Z',
+        '2026-12-12T01:00:00.000Z',
+        teacher.id,
+        '2026-12-12T00:00:00.000Z'
+      );
+
     db.prepare(
-      'INSERT INTO attendance (user_id, class_id, room_id, session, status, qr_step) VALUES (?, ?, ?, ?, ?, ?)'
-    ).run(student.id, cls.lastInsertRowid, 'R101', '2026-12-12', 'unverified', 100);
+      'INSERT INTO attendance (user_id, class_id, room_id, session_id, session, status, qr_step) VALUES (?, ?, ?, ?, ?, ?, ?)'
+    ).run(student.id, cls.lastInsertRowid, 'R101', sess.lastInsertRowid, '2026-12-12', 'verified', 100);
 
     assert.throws(() => {
       db.prepare(
-        'INSERT INTO attendance (user_id, class_id, room_id, session, status, qr_step) VALUES (?, ?, ?, ?, ?, ?)'
-      ).run(student.id, cls.lastInsertRowid, 'R101', '2026-12-12', 'verified', 101);
+        'INSERT INTO attendance (user_id, class_id, room_id, session_id, session, status, qr_step) VALUES (?, ?, ?, ?, ?, ?, ?)'
+      ).run(student.id, cls.lastInsertRowid, 'R101', sess.lastInsertRowid, '2026-12-12', 'verified', 101);
     }, /UNIQUE constraint failed/);
   });
 

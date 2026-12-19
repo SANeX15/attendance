@@ -131,6 +131,14 @@ describe('Attendance & Classes API', () => {
     const s2Classes = await (await fetch(`${baseUrl}/api/classes`, { headers: { Cookie: student2Cookie } })).json();
     assert.equal(s2Classes.classes.length, 0);
 
+    // 3b. Teacher starts a session for the class
+    const startRes = await fetch(`${baseUrl}/api/classes/${createdClass.id}/sessions/start`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: teacherCookie },
+      body: JSON.stringify({ duration: 60, late_after_min: 10 }),
+    });
+    assert.equal(startRes.status, 201);
+
     // 4. Student2 (not enrolled) cannot scan -> 403
     const validPayload = computeToken('R101', R101_SECRET_HEX, Math.floor(currentNowMs / 1000));
     const notEnrolledRes = await fetch(`${baseUrl}/api/attendance/scan`, {
@@ -187,7 +195,7 @@ describe('Attendance & Classes API', () => {
     assert.equal(receipt.session, '2026-12-12');
     assert.ok(receipt.time);
 
-    // 8. Duplicate scan on same IST date -> 409 immediately at /scan (no new attempt)
+    // 8. Duplicate scan on same session -> 409 immediately at /scan (no new attempt)
     const scan2Res = await fetch(`${baseUrl}/api/attendance/scan`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Cookie: student1Cookie, 'X-Device-Id': STUDENT1_DEVICE },
@@ -195,7 +203,7 @@ describe('Attendance & Classes API', () => {
     });
     assert.equal(scan2Res.status, 409);
     const dupScanBody = await scan2Res.json();
-    assert.equal(dupScanBody.error, 'Already marked today');
+    assert.equal(dupScanBody.error, 'Already marked for this session');
     assert.equal(dupScanBody.attemptId, undefined);
 
     // 9. Student1 history
@@ -241,6 +249,12 @@ describe('Attendance & Classes API', () => {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Cookie: teacherCookie },
       body: JSON.stringify({ email: 'student2@sanex.local' }),
+    });
+
+    await fetch(`${baseUrl}/api/classes/${geoClass.id}/sessions/start`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: teacherCookie },
+      body: JSON.stringify({ duration: 60, late_after_min: 10 }),
     });
 
     // Attempt expiry (> 5 min)

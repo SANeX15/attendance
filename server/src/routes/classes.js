@@ -68,7 +68,48 @@ export function createClassesRouter(db, { nowFn = () => Date.now() } = {}) {
   );
   const deleteClass = db.prepare('DELETE FROM classes WHERE id = ?');
   const deleteClassAttendance = db.prepare('DELETE FROM attendance WHERE class_id = ?');
+  const deleteClassSessions = db.prepare('DELETE FROM sessions WHERE class_id = ?');
+  const deleteClassSchedules = db.prepare('DELETE FROM class_schedules WHERE class_id = ?');
   const deleteClassEnrollments = db.prepare('DELETE FROM enrollments WHERE class_id = ?');
+  const findOpenSessionForClass = db.prepare(`
+    SELECT s.id, s.starts_at, s.ends_at, s.status, s.late_after_min, s.source,
+           (SELECT COUNT(*) FROM attendance a WHERE a.session_id = s.id) AS marked_count
+    FROM sessions s
+    WHERE s.class_id = ? AND s.status = 'open' AND s.ends_at > ?
+    ORDER BY s.id DESC
+    LIMIT 1
+  `);
+  const insertSession = db.prepare(`
+    INSERT INTO sessions (
+      class_id, room_id, starts_at, ends_at, status, opened_by, opened_at, closed_at, late_after_min, source
+    ) VALUES (?, ?, ?, ?, 'open', ?, ?, NULL, ?, 'manual')
+  `);
+  const findSessionById = db.prepare(`
+    SELECT s.*,
+           (SELECT COUNT(*) FROM attendance a WHERE a.session_id = s.id) AS marked_count
+    FROM sessions s
+    WHERE s.id = ?
+  `);
+  const listClassSessions = db.prepare(`
+    SELECT s.*,
+           (SELECT COUNT(*) FROM attendance a WHERE a.session_id = s.id) AS marked_count
+    FROM sessions s
+    WHERE s.class_id = ?
+    ORDER BY s.starts_at DESC, s.id DESC
+  `);
+  const listClassSchedules = db.prepare(`
+    SELECT id, class_id, weekday, start_time, end_time
+    FROM class_schedules
+    WHERE class_id = ?
+    ORDER BY weekday ASC, start_time ASC
+  `);
+  const insertClassSchedule = db.prepare(`
+    INSERT INTO class_schedules (class_id, weekday, start_time, end_time)
+    VALUES (?, ?, ?, ?)
+  `);
+  const deleteClassSchedule = db.prepare(`
+    DELETE FROM class_schedules WHERE id = ? AND class_id = ?
+  `);
   const countClassEnrollments = db.prepare(
     'SELECT COUNT(*) AS cnt FROM enrollments WHERE class_id = ?'
   );
@@ -130,15 +171,23 @@ export function createClassesRouter(db, { nowFn = () => Date.now() } = {}) {
     return cls;
   }
 
+  function attachActiveSession(classes) {
+    const nowIso = new Date(nowFn()).toISOString();
+    return classes.map((c) => ({
+      ...c,
+      active_session: findOpenSessionForClass.get(c.id, nowIso) || null,
+    }));
+  }
+
   router.get('/', requireAuth, (req, res) => {
     const { role, id } = req.session.user;
     if (role === 'admin') {
-      return res.json({ classes: listAllClasses.all() });
+      return res.json({ classes: attachActiveSession(listAllClasses.all()) });
     }
     if (role === 'teacher') {
-      return res.json({ classes: listTeacherClasses.all(id) });
+      return res.json({ classes: attachActiveSession(listTeacherClasses.all(id)) });
     }
-    return res.json({ classes: listStudentClasses.all(id) });
+    return res.json({ classes: attachActiveSession(listStudentClasses.all(id)) });
   });
 
   router.post('/', requireAuth, requireRole('teacher', 'admin'), (req, res) => {
@@ -211,6 +260,8 @@ export function createClassesRouter(db, { nowFn = () => Date.now() } = {}) {
 
   const deleteClassTx = db.transaction((cls, actorUserId) => {
     const attInfo = deleteClassAttendance.run(cls.id);
+    deleteClassSessions.run(cls.id);
+    deleteClassSchedules.run(cls.id);
     deleteClassEnrollments.run(cls.id);
     deleteClass.run(cls.id);
     insertAuditEvent.run(
@@ -317,15 +368,102 @@ export function createClassesRouter(db, { nowFn = () => Date.now() } = {}) {
     return res.send(csv);
   });
 
+  router.get('/:id/sessions', requireAuth, requireRole('teacher', 'admin'), (req, res) => {
+    const cls = loadAuthorizedClass(req, res);
+    if (!cls) return;
+
+    return res.json({ sessions: listClassSessions.all(cls.id) });
+  });
+
+  router.post('/:id/sessions/start', requireAuth, requireRole('teacher', 'admin'), (req, res) => {
+    const cls = loadAuthorizedClass(req, res);
+    if (!cls) return;
+
+    const rawDuration = req.body?.duration;
+    const durationMin = rawDuration !== undefined ? Number(rawDuration) : 60;
+    if (!Number.isFinite(durationMin) || durationMin < 1 || durationMin > 480) {
+      return res.status(400).json({ error: 'duration must be between 1 and 480 minutes' });
+    }
+
+    const rawLate = req.body?.late_after_min ?? req.body?.lateAfterMin;
+    const lateAfterMin = rawLate !== undefined ? Number(rawLate) : 10;
+    if (!Number.isFinite(lateAfterMin) || lateAfterMin < 0 || lateAfterMin > durationMin) {
+      return res.status(400).json({ error: 'late_after_min must be between 0 and duration' });
+    }
+
+    const nowMs = nowFn();
+    const startsAt = new Date(nowMs).toISOString();
+    const endsAt = new Date(nowMs + durationMin * 60_000).toISOString();
+
+    const info = insertSession.run(
+      cls.id,
+      cls.room_id,
+      startsAt,
+      endsAt,
+      req.session.user.id,
+      startsAt,
+      Math.round(lateAfterMin)
+    );
+
+    return res.status(201).json({ session: findSessionById.get(info.lastInsertRowid) });
+  });
+
+  const HHMM_REGEX = /^([01]\d|2[0-3]):[0-5]\d$/;
+
+  router.get('/:id/schedules', requireAuth, requireRole('teacher', 'admin'), (req, res) => {
+    const cls = loadAuthorizedClass(req, res);
+    if (!cls) return;
+
+    return res.json({ schedules: listClassSchedules.all(cls.id) });
+  });
+
+  router.post('/:id/schedules', requireAuth, requireRole('teacher', 'admin'), (req, res) => {
+    const cls = loadAuthorizedClass(req, res);
+    if (!cls) return;
+
+    const { weekday, start_time, end_time } = req.body ?? {};
+    const wd = Number(weekday);
+    if (!Number.isInteger(wd) || wd < 0 || wd > 6) {
+      return res.status(400).json({ error: 'weekday must be an integer 0-6' });
+    }
+    if (
+      typeof start_time !== 'string' ||
+      !HHMM_REGEX.test(start_time) ||
+      typeof end_time !== 'string' ||
+      !HHMM_REGEX.test(end_time) ||
+      end_time <= start_time
+    ) {
+      return res.status(400).json({ error: 'start_time and end_time must be HH:MM with end > start' });
+    }
+
+    const info = insertClassSchedule.run(cls.id, wd, start_time, end_time);
+    return res.status(201).json({
+      schedule: { id: Number(info.lastInsertRowid), class_id: cls.id, weekday: wd, start_time, end_time },
+    });
+  });
+
+  router.delete('/:id/schedules/:scheduleId', requireAuth, requireRole('teacher', 'admin'), (req, res) => {
+    const cls = loadAuthorizedClass(req, res);
+    if (!cls) return;
+
+    const scheduleId = Number(req.params.scheduleId);
+    if (!Number.isInteger(scheduleId) || scheduleId <= 0) {
+      return res.status(400).json({ error: 'Invalid schedule id' });
+    }
+
+    deleteClassSchedule.run(scheduleId, cls.id);
+    return res.json({ ok: true });
+  });
+
   const countClassSessions = db.prepare(`
-    SELECT COUNT(DISTINCT session) AS cnt
+    SELECT COUNT(DISTINCT COALESCE(session_id, session)) AS cnt
     FROM attendance
     WHERE class_id = ?
   `);
 
   const listStudentSummary = db.prepare(`
     SELECT u.id, u.name, u.email,
-           COUNT(DISTINCT CASE WHEN a.status = 'verified' THEN a.session END) AS attended
+           COUNT(DISTINCT CASE WHEN a.status IN ('verified', 'late', 'excused') THEN COALESCE(a.session_id, a.session) END) AS attended
     FROM enrollments e
     JOIN users u ON u.id = e.user_id
     LEFT JOIN attendance a ON a.class_id = e.class_id AND a.user_id = e.user_id

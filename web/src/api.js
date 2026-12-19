@@ -118,6 +118,30 @@ export const api = {
   getClassSummary: (classId) => request(`/api/classes/${classId}/summary`),
   getClassSummaryExportUrl: (classId) => `/api/classes/${classId}/summary/export`,
 
+  // Sessions & schedules
+  startClassSession: (classId, duration = 60, lateAfterMin = 10) =>
+    request(`/api/classes/${classId}/sessions/start`, {
+      method: 'POST',
+      body: { duration, late_after_min: lateAfterMin },
+    }),
+  listClassSessions: (classId) => request(`/api/classes/${classId}/sessions`),
+  stopSession: (sessionId) => request(`/api/sessions/${sessionId}/stop`, { method: 'POST' }),
+  extendSession: (sessionId, minutes) =>
+    request(`/api/sessions/${sessionId}/extend`, { method: 'POST', body: { minutes } }),
+  cancelSession: (sessionId) => request(`/api/sessions/${sessionId}/cancel`, { method: 'POST' }),
+  getSessionReport: (sessionId) => request(`/api/sessions/${sessionId}/report`),
+  getSessionReportExportUrl: (sessionId) => `/api/sessions/${sessionId}/report/export`,
+  correctSessionAttendance: (sessionId, userId, status, note = '') =>
+    request(`/api/sessions/${sessionId}/attendance`, {
+      method: 'POST',
+      body: { userId, status, note },
+    }),
+  listClassSchedules: (classId) => request(`/api/classes/${classId}/schedules`),
+  createClassSchedule: (classId, sched) =>
+    request(`/api/classes/${classId}/schedules`, { method: 'POST', body: sched }),
+  deleteClassSchedule: (classId, scheduleId) =>
+    request(`/api/classes/${classId}/schedules/${scheduleId}`, { method: 'DELETE' }),
+
   // Users (admin)
   listUsers: (role) => {
     const qs = role ? `?role=${encodeURIComponent(role)}` : '';

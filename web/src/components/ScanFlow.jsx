@@ -296,9 +296,9 @@ export function ScanFlow({ onBackHome }) {
     ])
       .then(([clsData, cam, geo]) => {
         if (!active) return;
-        const list = clsData.classes || [];
-        setClasses(list);
-        if (list.length > 0) setSelectedClassId(String(list[0].id));
+        const live = (clsData.classes || []).filter((c) => c.active_session);
+        setClasses(live);
+        if (live.length > 0) setSelectedClassId(String(live[0].id));
         setPermState({ camera: cam, geolocation: geo });
       })
       .catch((err) => {
@@ -383,7 +383,11 @@ export function ScanFlow({ onBackHome }) {
           setPhase('scanning');
         } else if (err.status === 409) {
           setPendingAttemptId(null);
-          onBackHome('Already marked today');
+          if (err.data?.error === 'no_open_session') {
+            onBackHome('Session has closed');
+          } else {
+            onBackHome('Already marked for this session');
+          }
         } else if (err.status === 400 || err.status === 404) {
           setPendingAttemptId(null);
           setErrorMsg('Took too long, scan again');
@@ -434,7 +438,11 @@ export function ScanFlow({ onBackHome }) {
           setStatusMsg('');
         } else if (err.status === 409) {
           stopCamera();
-          onBackHome('Already marked today');
+          if (err.data?.error === 'no_open_session') {
+            onBackHome('No live session for this class');
+          } else {
+            onBackHome('Already marked for this session');
+          }
         } else {
           setErrorMsg(err.message || 'QR verification failed');
           setStatusMsg('');
@@ -815,22 +823,28 @@ export function ScanFlow({ onBackHome }) {
             <p className="muted">Loading your enrolled classes...</p>
           ) : classes.length === 0 ? (
             <div className="alert alert-warning">
-              You are not enrolled in any classes yet. Ask your teacher to enroll you.
+              No live class right now. Ask your teacher to start a session.
             </div>
           ) : (
             <>
               <div className="field">
-                <label htmlFor="class-select">Select Class</label>
+                <label htmlFor="class-select">Select Live Class</label>
                 <select
                   id="class-select"
                   value={selectedClassId}
                   onChange={(e) => setSelectedClassId(e.target.value)}
                 >
-                  {classes.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.name} — {c.room_label} ({c.room_id})
-                    </option>
-                  ))}
+                  {classes.map((c) => {
+                    const minsLeft = Math.max(
+                      1,
+                      Math.ceil((Date.parse(c.active_session.ends_at) - Date.now()) / 60_000)
+                    );
+                    return (
+                      <option key={c.id} value={c.id}>
+                        {c.name} — {c.room_label} ({minsLeft} min left)
+                      </option>
+                    );
+                  })}
                 </select>
               </div>
 
