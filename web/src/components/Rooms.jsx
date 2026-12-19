@@ -66,6 +66,16 @@ function RoomEditor({ room, onSaved }) {
 
       {error && <div className="alert alert-error">{error}</div>}
       {savedMsg && <div className="alert alert-success">{savedMsg}</div>}
+      {accuracy !== null && (
+        <div className={`alert ${accuracy > 30 ? 'alert-warning' : 'alert-info'}`}>
+          <div className="mono">
+            Captured: {Number(lat).toFixed(6)}, {Number(lng).toFixed(6)} (±{accuracy} m)
+          </div>
+          {accuracy > 30 && (
+            <div>Accuracy &gt; 30 m — move outdoors/near a window and try again.</div>
+          )}
+        </div>
+      )}
 
       <div className="field">
         <label>Label</label>

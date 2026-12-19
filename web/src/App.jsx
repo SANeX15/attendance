@@ -1,18 +1,31 @@
 import { useEffect, useState } from 'react';
-import { api } from './api.js';
+import { api, DEVICE_MISMATCH_MSG, setOnDeviceMismatch } from './api.js';
+import { ChangePassword } from './components/ChangePassword.jsx';
 import { History } from './components/History.jsx';
 import { Home } from './components/Home.jsx';
 import { Login } from './components/Login.jsx';
 import { ManageClasses } from './components/ManageClasses.jsx';
 import { Rooms } from './components/Rooms.jsx';
 import { ScanFlow } from './components/ScanFlow.jsx';
+import { Users } from './components/Users.jsx';
 
 export function App() {
   const [user, setUser] = useState(null);
   const [checkingSession, setCheckingSession] = useState(true);
   const [view, setView] = useState('home'); // home | scan | history | classes | rooms
   const [homeNotice, setHomeNotice] = useState('');
+  const [loginNotice, setLoginNotice] = useState('');
   const [loggingOut, setLoggingOut] = useState(false);
+
+  useEffect(() => {
+    setOnDeviceMismatch(() => {
+      setUser(null);
+      setView('home');
+      setHomeNotice('');
+      setLoginNotice(DEVICE_MISMATCH_MSG);
+    });
+    return () => setOnDeviceMismatch(null);
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -62,9 +75,11 @@ export function App() {
         </div>
       ) : !user ? (
         <Login
+          notice={loginNotice}
           onSuccess={(loggedInUser) => {
             setUser(loggedInUser);
             setHomeNotice('');
+            setLoginNotice('');
             setView('home');
           }}
         />
@@ -76,6 +91,10 @@ export function App() {
         <ManageClasses onBack={() => handleBackHome()} />
       ) : view === 'rooms' && user.role === 'admin' ? (
         <Rooms onBack={() => handleBackHome()} />
+      ) : view === 'users' && user.role === 'admin' ? (
+        <Users currentUser={user} onBack={() => handleBackHome()} />
+      ) : view === 'change-password' ? (
+        <ChangePassword onBack={() => handleBackHome()} />
       ) : (
         <Home
           user={user}

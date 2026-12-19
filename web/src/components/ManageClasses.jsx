@@ -13,12 +13,16 @@ export function ManageClasses({ onBack }) {
   const [newName, setNewName] = useState('');
   const [newRoomId, setNewRoomId] = useState('R101');
   const [creating, setCreating] = useState(false);
+  const [deleteTarget, setDeleteTarget] = useState(null); // { cls, enrollments, attendanceRecords }
+  const [deleting, setDeleting] = useState(false);
 
   const [selectedClass, setSelectedClass] = useState(null);
   const [enrollments, setEnrollments] = useState([]);
   const [studentEmail, setStudentEmail] = useState('');
   const [sessionDate, setSessionDate] = useState(getTodayIst);
-  const [attendance, setAttendance] = useState([]);
+  const [report, setReport] = useState({ present: [], absent: [] });
+  const [reportTab, setReportTab] = useState('present'); // present | absent
+  const [summary, setSummary] = useState({ totalSessions: 0, students: [] });
   const [detailLoading, setDetailLoading] = useState(false);
   const [detailError, setDetailError] = useState('');
 
@@ -43,12 +47,14 @@ export function ManageClasses({ onBack }) {
     setDetailLoading(true);
     setDetailError('');
     try {
-      const [enr, att] = await Promise.all([
+      const [enr, rep, sum] = await Promise.all([
         api.listEnrollments(cls.id),
-        api.getClassAttendance(cls.id, dateStr),
+        api.getClassReport(cls.id, dateStr),
+        api.getClassSummary(cls.id),
       ]);
       setEnrollments(enr.students || []);
-      setAttendance(att.records || []);
+      setReport({ present: rep.present || [], absent: rep.absent || [] });
+      setSummary({ totalSessions: sum.totalSessions || 0, students: sum.students || [] });
     } catch (err) {
       setDetailError(err.message || 'Failed to load class details');
     } finally {
@@ -76,16 +82,36 @@ export function ManageClasses({ onBack }) {
     }
   }
 
-  async function handleDeleteClass(classId) {
+  async function handleRequestDelete(cls) {
     setError('');
+    try {
+      const preview = await api.getClassDeletePreview(cls.id);
+      setDeleteTarget({
+        cls,
+        enrollments: preview.enrollments ?? 0,
+        attendanceRecords: preview.attendanceRecords ?? 0,
+      });
+    } catch (err) {
+      setError(err.message || 'Failed to load delete preview');
+    }
+  }
+
+  async function handleConfirmDelete() {
+    if (!deleteTarget) return;
+    const classId = deleteTarget.cls.id;
+    setError('');
+    setDeleting(true);
     try {
       await api.deleteClass(classId);
       setClasses((prev) => prev.filter((c) => c.id !== classId));
       if (selectedClass?.id === classId) {
         setSelectedClass(null);
       }
+      setDeleteTarget(null);
     } catch (err) {
       setError(err.message || 'Failed to delete class');
+    } finally {
+      setDeleting(false);
     }
   }
 
@@ -142,6 +168,37 @@ export function ManageClasses({ onBack }) {
 
   return (
     <div className="stack">
+      {deleteTarget && (
+        <div className="modal-backdrop" role="dialog" aria-modal="true">
+          <div className="modal-card">
+            <h2>Confirm Class Deletion</h2>
+            <p>
+              Delete <strong>{deleteTarget.cls.name}</strong>? This permanently removes{' '}
+              <strong>{deleteTarget.enrollments}</strong> enrolled students and{' '}
+              <strong>{deleteTarget.attendanceRecords}</strong> attendance records.
+            </p>
+            <div className="row-wrap">
+              <button
+                className="btn btn-danger btn-sm"
+                type="button"
+                disabled={deleting}
+                onClick={handleConfirmDelete}
+              >
+                {deleting ? 'Deleting...' : 'Delete Permanently'}
+              </button>
+              <button
+                className="btn btn-ghost btn-sm"
+                type="button"
+                disabled={deleting}
+                onClick={() => setDeleteTarget(null)}
+              >
+                Cancel
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       <div className="card">
         <div className="space-between">
           <h1>Manage Classes</h1>
@@ -201,7 +258,7 @@ export function ManageClasses({ onBack }) {
                   </button>
                   <button
                     className="btn btn-danger btn-sm"
-                    onClick={() => handleDeleteClass(cls.id)}
+                    onClick={() => handleRequestDelete(cls)}
                   >
                     Delete
                   </button>
@@ -275,13 +332,13 @@ export function ManageClasses({ onBack }) {
 
           <div className="stack">
             <div className="space-between">
-              <h3>Attendance</h3>
+              <h3>Daily Report</h3>
               <a
                 className="btn btn-ghost btn-sm"
-                href={api.getClassExportUrl(selectedClass.id, sessionDate)}
+                href={api.getClassReportExportUrl(selectedClass.id, sessionDate)}
                 download
               >
-                Download CSV
+                Download Report CSV
               </a>
             </div>
             <div className="field">
@@ -292,20 +349,94 @@ export function ManageClasses({ onBack }) {
                 onChange={(e) => handleDateChange(e.target.value)}
               />
             </div>
-            {attendance.length === 0 ? (
-              <p className="muted">No attendance records for {sessionDate}.</p>
+
+            <div className="tabs">
+              <button
+                type="button"
+                className={`tab ${reportTab === 'present' ? 'tab-active' : ''}`}
+                onClick={() => setReportTab('present')}
+              >
+                Present ({report.present.length})
+              </button>
+              <button
+                type="button"
+                className={`tab ${reportTab === 'absent' ? 'tab-active' : ''}`}
+                onClick={() => setReportTab('absent')}
+              >
+                Absent ({report.absent.length})
+              </button>
+            </div>
+
+            {reportTab === 'present' ? (
+              report.present.length === 0 ? (
+                <p className="muted">No present students for {sessionDate}.</p>
+              ) : (
+                report.present.map((rec) => (
+                  <div className="list-item" key={rec.id}>
+                    <div className="space-between">
+                      <strong>{rec.name}</strong>
+                      <span className="badge badge-verified">{rec.status}</span>
+                    </div>
+                    <div className="muted">
+                      {rec.email} • <span className="mono">{rec.created_at}</span>
+                    </div>
+                  </div>
+                ))
+              )
+            ) : report.absent.length === 0 ? (
+              <p className="muted">No absent students for {sessionDate}.</p>
             ) : (
-              attendance.map((rec) => (
+              report.absent.map((rec) => (
                 <div className="list-item" key={rec.id}>
                   <div className="space-between">
                     <strong>{rec.name}</strong>
-                    <span className="badge badge-verified">{rec.status}</span>
+                    <span className="badge badge-other">absent</span>
                   </div>
-                  <div className="muted">
-                    {rec.email} • <span className="mono">{rec.created_at}</span>
-                  </div>
+                  <div className="muted">{rec.email}</div>
                 </div>
               ))
+            )}
+          </div>
+
+          <div className="stack">
+            <div className="space-between">
+              <h3>Attendance Summary ({summary.totalSessions} session(s))</h3>
+              <a
+                className="btn btn-ghost btn-sm"
+                href={api.getClassSummaryExportUrl(selectedClass.id)}
+                download
+              >
+                Download Summary CSV
+              </a>
+            </div>
+            {summary.students.length === 0 ? (
+              <p className="muted">No enrolled students.</p>
+            ) : (
+              <div className="table-wrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Student</th>
+                      <th>Attended</th>
+                      <th>%</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {summary.students.map((s) => (
+                      <tr key={s.id}>
+                        <td>
+                          <div>{s.name}</div>
+                          <div className="muted">{s.email}</div>
+                        </td>
+                        <td className="mono">
+                          {s.attended}/{s.totalSessions}
+                        </td>
+                        <td className="mono">{s.percentage}%</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
             )}
           </div>
         </div>

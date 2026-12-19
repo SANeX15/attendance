@@ -32,10 +32,19 @@ export function Home({ user, notice, onNavigate, onLogout, loggingOut }) {
           )}
 
           {isAdmin && (
-            <button className="btn" onClick={() => onNavigate('rooms')}>
-              Rooms &amp; Geofence
-            </button>
+            <>
+              <button className="btn" onClick={() => onNavigate('rooms')}>
+                Rooms &amp; Geofence
+              </button>
+              <button className="btn" onClick={() => onNavigate('users')}>
+                Manage Users
+              </button>
+            </>
           )}
+
+          <button className="btn btn-ghost" onClick={() => onNavigate('change-password')}>
+            Change Password
+          </button>
 
           <button className="btn btn-danger" onClick={onLogout} disabled={loggingOut}>
             {loggingOut ? 'Logging out...' : 'Logout'}

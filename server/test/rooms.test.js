@@ -18,10 +18,13 @@ function startTestServer(app) {
   });
 }
 
-async function loginAs(baseUrl, email, password) {
+async function loginAs(baseUrl, email, password, deviceId) {
   const res = await fetch(`${baseUrl}/api/auth/login`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: {
+      'Content-Type': 'application/json',
+      ...(deviceId ? { 'X-Device-Id': deviceId } : {}),
+    },
     body: JSON.stringify({ email, password }),
   });
   assert.equal(res.status, 200);
@@ -67,7 +70,12 @@ describe('Rooms API (admin only)', () => {
     const student = creds.find((c) => c.role === 'student');
     adminCookie = await loginAs(baseUrl, admin.email, admin.password);
     teacherCookie = await loginAs(baseUrl, teacher.email, teacher.password);
-    studentCookie = await loginAs(baseUrl, student.email, student.password);
+    studentCookie = await loginAs(
+      baseUrl,
+      student.email,
+      student.password,
+      '33334444555566667777888899990000'
+    );
   });
 
   after(() => {

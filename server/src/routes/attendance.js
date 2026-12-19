@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import { Router } from 'express';
 import { parsePayload, verifyToken } from '../lib/token.js';
 import { requireAuth, requireRole } from '../middleware/auth.js';
+import { createDeviceGuard } from '../middleware/device.js';
 import { checkGeofence } from '../utils/geofence.js';
 import { getIstDateString } from '../utils/time.js';
 
@@ -10,6 +11,7 @@ const ATTEMPT_TTL_MS = 5 * 60 * 1000;
 export function createAttendanceRouter(db, { config, nowFn = () => Date.now() } = {}) {
   const router = Router();
   const attempts = new Map();
+  router.use(requireAuth, createDeviceGuard(db));
 
   const findClassWithRoom = db.prepare(`
     SELECT c.id AS class_id, c.name AS class_name, r.room_id, r.label AS room_label,
@@ -147,13 +149,20 @@ export function createAttendanceRouter(db, { config, nowFn = () => Date.now() } 
             lat,
             lng,
             accuracy,
-            distanceM: geoResult.distanceM ?? null,
+            distanceM: geoResult.distanceM,
+            radiusM: geoResult.radiusM,
+            accuracyM: geoResult.accuracyM,
           })
         );
-        attempts.delete(attemptId);
+        if (geoResult.reason !== 'low_accuracy') {
+          attempts.delete(attemptId);
+        }
         return res.status(422).json({
           error: 'Geofence verification failed',
           reason: geoResult.reason,
+          distanceM: geoResult.distanceM,
+          radiusM: geoResult.radiusM,
+          accuracyM: geoResult.accuracyM,
         });
       }
     }

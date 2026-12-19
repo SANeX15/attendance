@@ -7,6 +7,7 @@ import { createAuthRouter } from './routes/auth.js';
 import { createAttendanceRouter } from './routes/attendance.js';
 import { createClassesRouter } from './routes/classes.js';
 import { createRoomsRouter } from './routes/rooms.js';
+import { createUsersRouter } from './routes/users.js';
 
 export function createApp({ db, config, rateLimitOptions, nowFn } = {}) {
   const app = express();
@@ -44,6 +45,7 @@ export function createApp({ db, config, rateLimitOptions, nowFn } = {}) {
   app.use('/api/attendance', createAttendanceRouter(db, { config, nowFn }));
   app.use('/api/classes', createClassesRouter(db, { nowFn }));
   app.use('/api/rooms', createRoomsRouter(db));
+  app.use('/api/users', createUsersRouter(db));
 
   app.use('/api', (_req, res) => {
     res.status(404).json({ error: 'Not found' });
@@ -61,6 +63,15 @@ export function createApp({ db, config, rateLimitOptions, nowFn } = {}) {
       return res.sendFile(indexHtmlPath);
     }
     return res.status(404).send('Web app not built yet (web/dist/index.html missing)');
+  });
+
+  // eslint-disable-next-line no-unused-vars
+  app.use((err, _req, res, _next) => {
+    console.error(err);
+    const rawStatus = err?.status ?? err?.statusCode;
+    const status =
+      Number.isInteger(rawStatus) && rawStatus >= 400 && rawStatus <= 599 ? rawStatus : 500;
+    res.status(status).json({ error: 'Something went wrong' });
   });
 
   return app;

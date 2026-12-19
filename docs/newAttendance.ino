@@ -55,11 +55,13 @@ void setup() {
   digitalWrite(PIN_BUZZER, LOW);
 
   Wire.begin(PIN_SDA, PIN_SCL);
-  
+
   // Fixed SSD1306 init flag here
   if(!display.begin(SSD1306_SWITCHCAPVCC, OLED_ADDR)) {
     for(;;); // Halt if OLED fails
   }
+  display.ssd1306_command(SSD1306_SETCONTRAST);
+  display.ssd1306_command(0x50);
 
   // Self-test RFC 4231 Test Case 1
   rfcTestPassed = runRFCTest();
@@ -129,11 +131,11 @@ void loop() {
     qrcode_initText(&qrcode, qrcodeBytes, 3, ECC_LOW, token);
 
     display.clearDisplay();
-    
+
     // Draw QR code on left (x=3, y=3, scale=2 -> 58px)
     int qrX = 3;
     int qrY = (SCREEN_HEIGHT - (qrcode.size * 2)) / 2;
-    
+
     for (uint8_t y = 0; y < qrcode.size; y++) {
       for (uint8_t x = 0; x < qrcode.size; x++) {
         if (qrcode_getModule(&qrcode, x, y)) {
@@ -162,7 +164,7 @@ bool runRFCTest() {
   memset(key, 0x0b, 20);
   char msg[] = "Hi There";
   uint8_t hmacResult[32];
-  
+
   mbedtls_md_context_t ctx;
   mbedtls_md_type_t md_type = MBEDTLS_MD_SHA256;
   mbedtls_md_init(&ctx);
@@ -247,7 +249,7 @@ void computeToken(uint32_t utc, char *tokenOut) {
   mbedtls_md_free(&ctx);
 
   // Clamp offset to max 24 so we can safely read 8 bytes without overflowing the 32-byte HMAC array
-  uint8_t off = hmac[31] % 24; 
+  uint8_t off = hmac[31] % 24;
 
   // Pack 8 bytes into a 64-bit integer to support 12 base-36 digits
   uint64_t bin64 = 0;
@@ -292,7 +294,7 @@ void drawPanel(uint32_t utc, int remaining) {
 
   // Time Display in 2x2 Layout (Hours stacked above Minutes, size 2)
   display.setTextSize(2);
-  
+
   char hrStr[3];
   char miStr[3];
   sprintf(hrStr, "%02d", hr);
@@ -301,8 +303,8 @@ void drawPanel(uint32_t utc, int remaining) {
   // Top row: Hours (flashing colon indicator or clean stacked block)
   display.setCursor(clock_alignment_x, 13);
   display.print(hrStr);
-  
-  // Blinking dot / separator or label indicator between rows if desired, 
+
+  // Blinking dot / separator or label indicator between rows if desired,
   // or place Minutes right below on row 2 (y=31)
   display.setCursor(clock_alignment_x, 31);
   display.print(miStr);

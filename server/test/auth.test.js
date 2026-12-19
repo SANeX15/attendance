@@ -195,10 +195,11 @@ describe('SANeX server scaffold & auth', () => {
     assert.equal(unauthMe.status, 401);
 
     const student = seededCreds.find((c) => c.role === 'student');
+    const studentDeviceId = '0123456789abcdef0123456789abcdef';
 
     const badLogin = await fetch(`${baseUrl}/api/auth/login`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', 'X-Device-Id': studentDeviceId },
       body: JSON.stringify({ email: student.email, password: 'wrong-password' }),
     });
     assert.equal(badLogin.status, 401);
@@ -208,6 +209,7 @@ describe('SANeX server scaffold & auth', () => {
       headers: {
         'Content-Type': 'application/json',
         'X-Forwarded-Proto': 'https',
+        'X-Device-Id': studentDeviceId,
       },
       body: JSON.stringify({ email: student.email, password: student.password }),
     });
@@ -227,7 +229,7 @@ describe('SANeX server scaffold & auth', () => {
     assert.equal(JSON.stringify(loginData).includes(R101_SECRET_HEX), false);
 
     const meRes = await fetch(`${baseUrl}/api/auth/me`, {
-      headers: { Cookie: cookieHeader },
+      headers: { Cookie: cookieHeader, 'X-Device-Id': studentDeviceId },
     });
     assert.equal(meRes.status, 200);
     const meData = await meRes.json();

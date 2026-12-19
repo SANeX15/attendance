@@ -67,6 +67,18 @@ export function createClassesRouter(db, { nowFn = () => Date.now() } = {}) {
     'UPDATE classes SET name = ?, teacher_id = ?, room_id = ? WHERE id = ?'
   );
   const deleteClass = db.prepare('DELETE FROM classes WHERE id = ?');
+  const deleteClassAttendance = db.prepare('DELETE FROM attendance WHERE class_id = ?');
+  const deleteClassEnrollments = db.prepare('DELETE FROM enrollments WHERE class_id = ?');
+  const countClassEnrollments = db.prepare(
+    'SELECT COUNT(*) AS cnt FROM enrollments WHERE class_id = ?'
+  );
+  const countClassAttendance = db.prepare(
+    'SELECT COUNT(*) AS cnt FROM attendance WHERE class_id = ?'
+  );
+  const insertAuditEvent = db.prepare(`
+    INSERT INTO audit_events (user_id, event_type, room_id, details)
+    VALUES (?, ?, ?, ?)
+  `);
 
   const listEnrollments = db.prepare(`
     SELECT u.id, u.email, u.name, u.device_id
@@ -188,12 +200,39 @@ export function createClassesRouter(db, { nowFn = () => Date.now() } = {}) {
     return res.json({ class: findClassById.get(cls.id) });
   });
 
+  router.get('/:id/delete-preview', requireAuth, requireRole('teacher', 'admin'), (req, res) => {
+    const cls = loadAuthorizedClass(req, res);
+    if (!cls) return;
+
+    const enrollments = countClassEnrollments.get(cls.id)?.cnt ?? 0;
+    const attendanceRecords = countClassAttendance.get(cls.id)?.cnt ?? 0;
+    return res.json({ enrollments, attendanceRecords });
+  });
+
+  const deleteClassTx = db.transaction((cls, actorUserId) => {
+    const attInfo = deleteClassAttendance.run(cls.id);
+    deleteClassEnrollments.run(cls.id);
+    deleteClass.run(cls.id);
+    insertAuditEvent.run(
+      actorUserId,
+      'class_deleted',
+      cls.room_id,
+      JSON.stringify({
+        classId: cls.id,
+        className: cls.name,
+        deletedBy: actorUserId,
+        attendanceRemoved: attInfo.changes,
+      })
+    );
+    return attInfo.changes;
+  });
+
   router.delete('/:id', requireAuth, requireRole('teacher', 'admin'), (req, res) => {
     const cls = loadAuthorizedClass(req, res);
     if (!cls) return;
 
-    deleteClass.run(cls.id);
-    return res.json({ ok: true });
+    const attendanceRemoved = deleteClassTx(cls, req.session.user.id);
+    return res.json({ ok: true, deleted: { classId: cls.id, attendanceRemoved } });
   });
 
   router.get('/:id/enrollments', requireAuth, requireRole('teacher', 'admin'), (req, res) => {
@@ -275,6 +314,128 @@ export function createClassesRouter(db, { nowFn = () => Date.now() } = {}) {
 
     res.set('Content-Type', 'text/csv; charset=utf-8');
     res.set('Content-Disposition', `attachment; filename="attendance-class-${cls.id}.csv"`);
+    return res.send(csv);
+  });
+
+  const countClassSessions = db.prepare(`
+    SELECT COUNT(DISTINCT session) AS cnt
+    FROM attendance
+    WHERE class_id = ?
+  `);
+
+  const listStudentSummary = db.prepare(`
+    SELECT u.id, u.name, u.email,
+           COUNT(DISTINCT CASE WHEN a.status = 'verified' THEN a.session END) AS attended
+    FROM enrollments e
+    JOIN users u ON u.id = e.user_id
+    LEFT JOIN attendance a ON a.class_id = e.class_id AND a.user_id = e.user_id
+    WHERE e.class_id = ?
+    GROUP BY u.id, u.name, u.email
+    ORDER BY u.name ASC, u.id ASC
+  `);
+
+  function buildClassReport(classId, session) {
+    const enrolled = listEnrollments.all(classId);
+    const presentRows = listClassAttendanceBySession.all(classId, session);
+    const presentIds = new Set(presentRows.map((r) => r.user_id));
+    const present = presentRows.map((r) => ({
+      id: r.user_id,
+      name: r.name,
+      email: r.email,
+      status: r.status,
+      created_at: r.created_at,
+    }));
+    const absent = enrolled
+      .filter((s) => !presentIds.has(s.id))
+      .map((s) => ({
+        id: s.id,
+        name: s.name,
+        email: s.email,
+      }));
+    return { present, absent };
+  }
+
+  function buildClassSummary(classId) {
+    const totalSessions = countClassSessions.get(classId)?.cnt ?? 0;
+    const rows = listStudentSummary.all(classId);
+    const students = rows.map((r) => ({
+      id: r.id,
+      name: r.name,
+      email: r.email,
+      attended: r.attended,
+      totalSessions,
+      percentage: totalSessions === 0 ? 0 : Math.round((r.attended / totalSessions) * 1000) / 10,
+    }));
+    return { totalSessions, students };
+  }
+
+  router.get('/:id/report', requireAuth, requireRole('teacher', 'admin'), (req, res) => {
+    const cls = loadAuthorizedClass(req, res);
+    if (!cls) return;
+
+    const session =
+      typeof req.query.session === 'string' && req.query.session.trim()
+        ? req.query.session.trim()
+        : getIstDateString(nowFn());
+
+    const { present, absent } = buildClassReport(cls.id, session);
+    return res.json({ classId: cls.id, session, present, absent });
+  });
+
+  router.get('/:id/report/export', requireAuth, requireRole('teacher', 'admin'), (req, res) => {
+    const cls = loadAuthorizedClass(req, res);
+    if (!cls) return;
+
+    const session =
+      typeof req.query.session === 'string' && req.query.session.trim()
+        ? req.query.session.trim()
+        : getIstDateString(nowFn());
+
+    const { present, absent } = buildClassReport(cls.id, session);
+    const header = ['session', 'attendance', 'user_id', 'name', 'email', 'status', 'created_at'];
+    const rows = [
+      ...present.map((p) =>
+        [session, 'present', p.id, p.name, p.email, p.status, p.created_at]
+          .map(escapeCsvCell)
+          .join(',')
+      ),
+      ...absent.map((a) =>
+        [session, 'absent', a.id, a.name, a.email, 'absent', ''].map(escapeCsvCell).join(',')
+      ),
+    ];
+    const csv = [header.join(','), ...rows].join('\n') + '\n';
+
+    res.set('Content-Type', 'text/csv; charset=utf-8');
+    res.set(
+      'Content-Disposition',
+      `attachment; filename="report-class-${cls.id}-${session}.csv"`
+    );
+    return res.send(csv);
+  });
+
+  router.get('/:id/summary', requireAuth, requireRole('teacher', 'admin'), (req, res) => {
+    const cls = loadAuthorizedClass(req, res);
+    if (!cls) return;
+
+    const { totalSessions, students } = buildClassSummary(cls.id);
+    return res.json({ classId: cls.id, totalSessions, students });
+  });
+
+  router.get('/:id/summary/export', requireAuth, requireRole('teacher', 'admin'), (req, res) => {
+    const cls = loadAuthorizedClass(req, res);
+    if (!cls) return;
+
+    const { students } = buildClassSummary(cls.id);
+    const header = ['user_id', 'name', 'email', 'attended', 'total_sessions', 'percentage'];
+    const rows = students.map((s) =>
+      [s.id, s.name, s.email, s.attended, s.totalSessions, s.percentage]
+        .map(escapeCsvCell)
+        .join(',')
+    );
+    const csv = [header.join(','), ...rows].join('\n') + '\n';
+
+    res.set('Content-Type', 'text/csv; charset=utf-8');
+    res.set('Content-Disposition', `attachment; filename="summary-class-${cls.id}.csv"`);
     return res.send(csv);
   });
 

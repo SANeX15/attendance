@@ -19,10 +19,16 @@ function startTestServer(app) {
   });
 }
 
-async function loginAs(baseUrl, email, password) {
+const STUDENT1_DEVICE = '11111111111111111111111111111111';
+const STUDENT2_DEVICE = '22222222222222222222222222222222';
+
+async function loginAs(baseUrl, email, password, deviceId) {
   const res = await fetch(`${baseUrl}/api/auth/login`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: {
+      'Content-Type': 'application/json',
+      ...(deviceId ? { 'X-Device-Id': deviceId } : {}),
+    },
     body: JSON.stringify({ email, password }),
   });
   assert.equal(res.status, 200);
@@ -76,8 +82,8 @@ describe('Attendance & Classes API', () => {
     const students = seededCreds.filter((c) => c.role === 'student');
     adminCookie = await loginAs(baseUrl, admin.email, admin.password);
     teacherCookie = await loginAs(baseUrl, teacher.email, teacher.password);
-    student1Cookie = await loginAs(baseUrl, students[0].email, students[0].password);
-    student2Cookie = await loginAs(baseUrl, students[1].email, students[1].password);
+    student1Cookie = await loginAs(baseUrl, students[0].email, students[0].password, STUDENT1_DEVICE);
+    student2Cookie = await loginAs(baseUrl, students[1].email, students[1].password, STUDENT2_DEVICE);
   });
 
   after(() => {
@@ -129,7 +135,7 @@ describe('Attendance & Classes API', () => {
     const validPayload = computeToken('R101', R101_SECRET_HEX, Math.floor(currentNowMs / 1000));
     const notEnrolledRes = await fetch(`${baseUrl}/api/attendance/scan`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', Cookie: student2Cookie },
+      headers: { 'Content-Type': 'application/json', Cookie: student2Cookie, 'X-Device-Id': STUDENT2_DEVICE },
       body: JSON.stringify({ classId: createdClass.id, payload: validPayload }),
     });
     assert.equal(notEnrolledRes.status, 403);
@@ -138,7 +144,7 @@ describe('Attendance & Classes API', () => {
     const expiredPayload = computeToken('R101', R101_SECRET_HEX, Math.floor(currentNowMs / 1000) - 60);
     const expiredRes = await fetch(`${baseUrl}/api/attendance/scan`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', Cookie: student1Cookie },
+      headers: { 'Content-Type': 'application/json', Cookie: student1Cookie, 'X-Device-Id': STUDENT1_DEVICE },
       body: JSON.stringify({ classId: createdClass.id, payload: expiredPayload }),
     });
     assert.equal(expiredRes.status, 400);
@@ -154,7 +160,7 @@ describe('Attendance & Classes API', () => {
     const wrongRoomPayload = computeToken('R102', R101_SECRET_HEX, Math.floor(currentNowMs / 1000));
     const wrongRoomRes = await fetch(`${baseUrl}/api/attendance/scan`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', Cookie: student1Cookie },
+      headers: { 'Content-Type': 'application/json', Cookie: student1Cookie, 'X-Device-Id': STUDENT1_DEVICE },
       body: JSON.stringify({ classId: createdClass.id, payload: wrongRoomPayload }),
     });
     assert.equal(wrongRoomRes.status, 400);
@@ -162,7 +168,7 @@ describe('Attendance & Classes API', () => {
     // 7. Student1 scans valid token -> gets attemptId, then submits location (geofence off)
     const scanRes = await fetch(`${baseUrl}/api/attendance/scan`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', Cookie: student1Cookie },
+      headers: { 'Content-Type': 'application/json', Cookie: student1Cookie, 'X-Device-Id': STUDENT1_DEVICE },
       body: JSON.stringify({ classId: createdClass.id, payload: validPayload }),
     });
     assert.equal(scanRes.status, 201);
@@ -171,7 +177,7 @@ describe('Attendance & Classes API', () => {
 
     const locRes = await fetch(`${baseUrl}/api/attendance/${attemptId}/location`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', Cookie: student1Cookie },
+      headers: { 'Content-Type': 'application/json', Cookie: student1Cookie, 'X-Device-Id': STUDENT1_DEVICE },
       body: JSON.stringify({ lat: 12.9716, lng: 77.5946, accuracy: 15 }),
     });
     assert.equal(locRes.status, 201);
@@ -184,7 +190,7 @@ describe('Attendance & Classes API', () => {
     // 8. Duplicate scan on same IST date -> 409 immediately at /scan (no new attempt)
     const scan2Res = await fetch(`${baseUrl}/api/attendance/scan`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', Cookie: student1Cookie },
+      headers: { 'Content-Type': 'application/json', Cookie: student1Cookie, 'X-Device-Id': STUDENT1_DEVICE },
       body: JSON.stringify({ classId: createdClass.id, payload: validPayload }),
     });
     assert.equal(scan2Res.status, 409);
@@ -194,7 +200,7 @@ describe('Attendance & Classes API', () => {
 
     // 9. Student1 history
     const histRes = await fetch(`${baseUrl}/api/attendance/history`, {
-      headers: { Cookie: student1Cookie },
+      headers: { Cookie: student1Cookie, 'X-Device-Id': STUDENT1_DEVICE },
     });
     assert.equal(histRes.status, 200);
     const histData = await histRes.json();
@@ -241,7 +247,7 @@ describe('Attendance & Classes API', () => {
     const payload = computeToken('R101', R101_SECRET_HEX, Math.floor(currentNowMs / 1000));
     const scan1 = await fetch(`${baseUrl}/api/attendance/scan`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', Cookie: student2Cookie },
+      headers: { 'Content-Type': 'application/json', Cookie: student2Cookie, 'X-Device-Id': STUDENT2_DEVICE },
       body: JSON.stringify({ classId: geoClass.id, payload }),
     });
     const { attemptId: expiredAttempt } = await scan1.json();
@@ -249,7 +255,7 @@ describe('Attendance & Classes API', () => {
     currentNowMs += 5 * 60 * 1000 + 1000;
     const expiredLoc = await fetch(`${baseUrl}/api/attendance/${expiredAttempt}/location`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', Cookie: student2Cookie },
+      headers: { 'Content-Type': 'application/json', Cookie: student2Cookie, 'X-Device-Id': STUDENT2_DEVICE },
       body: JSON.stringify({ lat: 0, lng: 0, accuracy: 10 }),
     });
     assert.equal(expiredLoc.status, 400);
@@ -260,7 +266,7 @@ describe('Attendance & Classes API', () => {
       const payload2 = computeToken('R101', R101_SECRET_HEX, Math.floor(currentNowMs / 1000));
       const scan2 = await fetch(`${baseUrl}/api/attendance/scan`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', Cookie: student2Cookie },
+        headers: { 'Content-Type': 'application/json', Cookie: student2Cookie, 'X-Device-Id': STUDENT2_DEVICE },
         body: JSON.stringify({ classId: geoClass.id, payload: payload2 }),
       });
       assert.equal(scan2.status, 201);
@@ -268,7 +274,7 @@ describe('Attendance & Classes API', () => {
 
       const geoFailRes = await fetch(`${baseUrl}/api/attendance/${geoAttempt}/location`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', Cookie: student2Cookie },
+        headers: { 'Content-Type': 'application/json', Cookie: student2Cookie, 'X-Device-Id': STUDENT2_DEVICE },
         body: JSON.stringify({ lat: 12.9716, lng: 77.5946, accuracy: 10 }),
       });
       assert.equal(geoFailRes.status, 422);
@@ -284,7 +290,7 @@ describe('Attendance & Classes API', () => {
       // Attempt was invalidated; retrying same attemptId returns 404
       const retryRes = await fetch(`${baseUrl}/api/attendance/${geoAttempt}/location`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', Cookie: student2Cookie },
+        headers: { 'Content-Type': 'application/json', Cookie: student2Cookie, 'X-Device-Id': STUDENT2_DEVICE },
         body: JSON.stringify({ lat: 12.9716, lng: 77.5946, accuracy: 10 }),
       });
       assert.equal(retryRes.status, 404);
@@ -320,11 +326,11 @@ describe('Attendance & Classes API', () => {
     const cls = db.prepare("SELECT id FROM classes WHERE name = 'Geo Class'").get();
     flags.geofence = true;
     try {
-      // 1. Outside radius (approx 200m north) -> 422 + geofence_fail audit
+      // 1. Outside radius (approx 196m north) -> 422 with distanceM, radiusM, accuracyM + geofence_fail audit
       const p1 = computeToken('R101', R101_SECRET_HEX, Math.floor(currentNowMs / 1000));
       const scanOut = await fetch(`${baseUrl}/api/attendance/scan`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', Cookie: student2Cookie },
+        headers: { 'Content-Type': 'application/json', Cookie: student2Cookie, 'X-Device-Id': STUDENT2_DEVICE },
         body: JSON.stringify({ classId: cls.id, payload: p1 }),
       });
       assert.equal(scanOut.status, 201);
@@ -332,35 +338,172 @@ describe('Attendance & Classes API', () => {
 
       const outRes = await fetch(`${baseUrl}/api/attendance/${attOut}/location`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', Cookie: student2Cookie },
-        body: JSON.stringify({ lat: 18.4550, lng: 73.82539012574526, accuracy: 500 }),
+        headers: { 'Content-Type': 'application/json', Cookie: student2Cookie, 'X-Device-Id': STUDENT2_DEVICE },
+        body: JSON.stringify({ lat: 18.4550, lng: 73.82539012574526, accuracy: 10 }),
       });
       assert.equal(outRes.status, 422);
+      const outBody = await outRes.json();
+      assert.equal(outBody.reason, 'outside_geofence');
+      assert.equal(typeof outBody.distanceM, 'number');
+      assert.equal(outBody.radiusM, 10);
+      assert.equal(outBody.accuracyM, 10);
 
       const audits = db
         .prepare("SELECT * FROM audit_events WHERE event_type = 'geofence_fail'")
         .all();
       assert.ok(audits.length >= 2);
+      const lastAuditDetails = JSON.parse(audits[audits.length - 1].details);
+      assert.equal(lastAuditDetails.distanceM, outBody.distanceM);
+      assert.equal(lastAuditDetails.radiusM, 10);
 
-      // 2. Accuracy worse than radius: ~25m away with radius=10 and accuracy=500 -> effectiveRadius = 10 + min(500,25) = 35m -> passes
+      // 2. Accuracy margin fail: ~75m away, radius=10, accuracy=60 -> effectiveRadius = 10 + min(60, 50) = 60m -> 422
+      const scanMarginFail = await fetch(`${baseUrl}/api/attendance/scan`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: student2Cookie, 'X-Device-Id': STUDENT2_DEVICE },
+        body: JSON.stringify({ classId: cls.id, payload: p1 }),
+      });
+      assert.equal(scanMarginFail.status, 201);
+      const { attemptId: attMarginFail } = await scanMarginFail.json();
+
+      const marginFailRes = await fetch(`${baseUrl}/api/attendance/${attMarginFail}/location`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: student2Cookie, 'X-Device-Id': STUDENT2_DEVICE },
+        body: JSON.stringify({ lat: 18.45391, lng: 73.82539012574526, accuracy: 60 }),
+      });
+      assert.equal(marginFailRes.status, 422);
+      const marginFailBody = await marginFailRes.json();
+      assert.equal(marginFailBody.reason, 'outside_geofence');
+
+      // 3. low_accuracy (accuracy=200 > 150) keeps attempt valid so retry on same attemptId succeeds
       const scanAcc = await fetch(`${baseUrl}/api/attendance/scan`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', Cookie: student2Cookie },
+        headers: { 'Content-Type': 'application/json', Cookie: student2Cookie, 'X-Device-Id': STUDENT2_DEVICE },
         body: JSON.stringify({ classId: cls.id, payload: p1 }),
       });
       assert.equal(scanAcc.status, 201);
       const { attemptId: attAcc } = await scanAcc.json();
 
-      const accRes = await fetch(`${baseUrl}/api/attendance/${attAcc}/location`, {
+      const lowAccRes = await fetch(`${baseUrl}/api/attendance/${attAcc}/location`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', Cookie: student2Cookie },
-        body: JSON.stringify({ lat: 18.45345, lng: 73.82539012574526, accuracy: 500 }),
+        headers: { 'Content-Type': 'application/json', Cookie: student2Cookie, 'X-Device-Id': STUDENT2_DEVICE },
+        body: JSON.stringify({ lat: 18.45364, lng: 73.82539012574526, accuracy: 200 }),
       });
-      assert.equal(accRes.status, 201);
-      const accBody = await accRes.json();
-      assert.equal(accBody.status, 'verified');
+      assert.equal(lowAccRes.status, 422);
+      const lowAccBody = await lowAccRes.json();
+      assert.equal(lowAccBody.reason, 'low_accuracy');
+      assert.equal(lowAccBody.accuracyM, 200);
+      assert.equal(lowAccBody.radiusM, 10);
+      assert.equal(typeof lowAccBody.distanceM, 'number');
+
+      // Retry SAME attemptId with ~45m away and accuracy=60 -> effectiveRadius = 10 + min(60, 50) = 60m -> passes
+      const retryRes = await fetch(`${baseUrl}/api/attendance/${attAcc}/location`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: student2Cookie, 'X-Device-Id': STUDENT2_DEVICE },
+        body: JSON.stringify({ lat: 18.45364, lng: 73.82539012574526, accuracy: 60 }),
+      });
+      assert.equal(retryRes.status, 201);
+      const retryBody = await retryRes.json();
+      assert.equal(retryBody.status, 'verified');
     } finally {
       flags.geofence = false;
+    }
+  });
+
+  it('deletes a class with enrollments and attendance in a transaction, enforces ownership, and logs audit_events', async () => {
+    // Admin creates a class owned by admin
+    const adminClsRes = await fetch(`${baseUrl}/api/classes`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+      body: JSON.stringify({ name: 'Admin Owned Class', roomId: 'R101' }),
+    });
+    assert.equal(adminClsRes.status, 201);
+    const { class: adminCls } = await adminClsRes.json();
+
+    // Teacher cannot delete another teacher/admin's class -> 403
+    const forbiddenDel = await fetch(`${baseUrl}/api/classes/${adminCls.id}`, {
+      method: 'DELETE',
+      headers: { Cookie: teacherCookie },
+    });
+    assert.equal(forbiddenDel.status, 403);
+
+    // Teacher deletes their own class ('CS101 - Updated') which has 1 enrollment and 1 attendance row
+    const teacherCls = db.prepare("SELECT id, name FROM classes WHERE name = 'CS101 - Updated'").get();
+    assert.ok(teacherCls);
+
+    const previewRes = await fetch(`${baseUrl}/api/classes/${teacherCls.id}/delete-preview`, {
+      headers: { Cookie: teacherCookie },
+    });
+    assert.equal(previewRes.status, 200);
+    const preview = await previewRes.json();
+    assert.equal(preview.enrollments, 1);
+    assert.equal(preview.attendanceRecords, 1);
+
+    const delRes = await fetch(`${baseUrl}/api/classes/${teacherCls.id}`, {
+      method: 'DELETE',
+      headers: { Cookie: teacherCookie },
+    });
+    assert.equal(delRes.status, 200);
+
+    // No orphan rows
+    assert.equal(db.prepare('SELECT COUNT(*) AS cnt FROM classes WHERE id = ?').get(teacherCls.id).cnt, 0);
+    assert.equal(db.prepare('SELECT COUNT(*) AS cnt FROM enrollments WHERE class_id = ?').get(teacherCls.id).cnt, 0);
+    assert.equal(db.prepare('SELECT COUNT(*) AS cnt FROM attendance WHERE class_id = ?').get(teacherCls.id).cnt, 0);
+
+    // Audit event logged
+    const delAudit = db
+      .prepare("SELECT * FROM audit_events WHERE event_type = 'class_deleted'")
+      .get();
+    assert.ok(delAudit);
+    const details = JSON.parse(delAudit.details);
+    assert.equal(details.classId, teacherCls.id);
+    assert.equal(details.className, 'CS101 - Updated');
+    assert.equal(details.attendanceRemoved, 1);
+
+    // Admin can delete any class
+    const adminDel = await fetch(`${baseUrl}/api/classes/${adminCls.id}`, {
+      method: 'DELETE',
+      headers: { Cookie: adminCookie },
+    });
+    assert.equal(adminDel.status, 200);
+  });
+
+  it('returns JSON {error: "Something went wrong"} on unhandled 500 errors without leaking stack/SQL', async () => {
+    const boomRes = await fetch(`${baseUrl}/api/classes`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: teacherCookie },
+      body: '{"badJson": ',
+    });
+    assert.equal(boomRes.status, 400);
+    const boomBody = await boomRes.json();
+    assert.deepEqual(boomBody, { error: 'Something went wrong' });
+
+    // Trigger a genuine 500 via closed DB after createApp prepares statements
+    const closedDb = openDb(':memory:');
+    const errApp = createApp({
+      db: closedDb,
+      config: {
+        nodeEnv: 'test',
+        isDev: true,
+        port: 0,
+        dbPath: ':memory:',
+        sessionSecret: 'test-secret',
+        flags: { geofence: false, passkeys: false, face: false },
+      },
+    });
+    closedDb.close();
+    const { server: errSrv, baseUrl: errUrl } = await startTestServer(errApp);
+    try {
+      const res500 = await fetch(`${errUrl}/api/auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: 'a@b.com', password: 'pw' }),
+      });
+      assert.equal(res500.status, 500);
+      assert.match(res500.headers.get('content-type'), /application\/json/);
+      const body500 = await res500.json();
+      assert.deepEqual(body500, { error: 'Something went wrong' });
+    } finally {
+      errSrv.close();
     }
   });
 });
